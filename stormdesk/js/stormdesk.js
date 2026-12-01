@@ -296,7 +296,7 @@ const SECTIONS = [
              ['longrange','🗓️','Long Range','EC46, SEAS5, NMME, CFSv2, AO/NAO/MJO'],['spaghetti','🍝','Spaghetti Plots','GEFS maps + point plumes'],['pointmodels','📈','Model Compare','40+ models at your ZIP']]],
   ['Observations',[['satellite','🛰️','Satellite','GOES East & West'],['radar','📡','Radar','NWS radar loops'],['analysis','🧭','Analysis','Surface, upper air, snow depth']]],
   ['Outlooks',[['outlooks','📅','Outlooks','WPC snow odds, QPF, SPC, CPC'],['tropics','🌀','Tropics','NHC outlooks & storms']]],
-  ['Your Weather',[['local','📍','Local 20-Day','ZIP forecast with snow %']]],
+  ['Your Weather',[['local','📍','Local 30-Day','ZIP forecast · tap a day for details']]],
   ['Politics & World',[['politics','🗳️','Politics','2028 polling averages, approval, Iran & Ukraine news']]]
 ];
 $('drawerNav').innerHTML=SECTIONS.map(([g,items])=>`<h5>${g}</h5>`+items.map(([id,ic,name,d])=>
@@ -686,7 +686,7 @@ function renderLr(){
       ['Weekly SST anomaly (ENSO)',`${CPC}/analysis_monitoring/enso_update/sstweek_c.gif`,`${CPC}/analysis_monitoring/enso_update/sst.shtml`]]); }
   // point products
   const loc=getLoc();
-  if(!loc){M.innerHTML=`<div class="card"><h3>Set your location first</h3><p class="muted">Enter a ZIP on the <a href="#" data-goto="local">Local 20-Day</a> tab. EC46 and SEAS5 will then run for that spot.</p></div>`; return;}
+  if(!loc){M.innerHTML=`<div class="card"><h3>Set your location first</h3><p class="muted">Enter a ZIP on the <a href="#" data-goto="local">Local 30-Day</a> tab. EC46 and SEAS5 will then run for that spot.</p></div>`; return;}
   if(v==='ec46') return renderEC46(loc,M);
   if(v==='seas5') return renderSEAS5(loc,M);
 }
@@ -810,7 +810,7 @@ $('spPrev').onclick=()=>{spLoop.stop();spLoop.prev();}; $('spNext').onclick=()=>
 
 /* Open-Meteo ensemble model IDs (with fallbacks for older/newer naming) */
 const ENS_IDS = {
-  gefs:{ids:['gfs05','ncep_gefs05'], days:21, label:'GEFS'},
+  gefs:{ids:['gfs05','ncep_gefs05'], days:35, label:'GEFS'},
   ecmwf:{ids:['ecmwf_ifs025','ecmwf_ifs025_ensemble'], days:15, label:'ECMWF ENS'},
   aifs:{ids:['ecmwf_aifs025','ecmwf_aifs025_ensemble'], days:15, label:'ECMWF AIFS ENS'},
   gem:{ids:['gem_global','cmc_gem_geps'], days:16, label:'GEPS'},
@@ -837,7 +837,7 @@ function members(hourly, v){
   return Object.keys(hourly).filter(k=>k===v||k.startsWith(v+'_member')).map(k=>({key:k, control:k===v, y:hourly[k]}));
 }
 async function loadPlume(){
-  const loc=getLoc(); if(!loc){$('ptStatus').textContent='Enter a ZIP on the Local 20-Day tab first.';return;}
+  const loc=getLoc(); if(!loc){$('ptStatus').textContent='Enter a ZIP on the Local 30-Day tab first.';return;}
   const key=$('ptModel').value, v=$('ptVar').value; $('ptStatus').innerHTML='<span class="spinner"></span> loading…';
   try{
     const j=await fetchEnsemble(key, loc.lat, loc.lon, v);
@@ -884,7 +884,7 @@ const DET = [
   for(let i=0;i<DET.length;i++){ if(seen.has(DET[i][0])){ DET.splice(i,1); i--; } else seen.add(DET[i][0]); } }
 let detData=null;
 async function loadDet(){
-  const loc=getLoc(); if(!loc){$('pmStatus').textContent='Enter a ZIP on the Local 20-Day tab first.';return;}
+  const loc=getLoc(); if(!loc){$('pmStatus').textContent='Enter a ZIP on the Local 30-Day tab first.';return;}
   $('pmLoc').textContent=loc.name; $('pmStatus').innerHTML=`<span class="spinner"></span> loading ${DET.length} models…`;
   const daily='temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum';
   const res=await Promise.all(DET.map(async([id,name,color])=>{
@@ -1030,6 +1030,8 @@ function lineChart(cv,o){
   if(o.monthly){ const d=new Date(x0); d.setDate(1); d.setHours(0,0,0,0);
     for(; d.getTime()<=x1; d.setMonth(d.getMonth()+1)){ const t=d.getTime(); if(t<x0) continue; const x=X(t);
       c.strokeStyle='#18233b'; c.beginPath();c.moveTo(x,T);c.lineTo(x,h-B);c.stroke(); c.fillStyle='#8fa0c0'; c.fillText(MON[d.getMonth()],x+3,h-10);} }
+  else if(o.hourly){ for(let t=x0; t<=x1; t+=3600e3){ const d=new Date(t), hr=d.getHours(); if(hr%3) continue; const x=X(t);
+      c.strokeStyle='#18233b'; c.beginPath();c.moveTo(x,T);c.lineTo(x,h-B);c.stroke(); c.fillStyle='#8fa0c0'; c.fillText(hr===0?'12a':hr<12?hr+'a':hr===12?'12p':(hr-12)+'p',x+2,h-10);} }
   else { const days=[]; const d0=new Date(x0); d0.setHours(0,0,0,0); for(let t=d0.getTime(); t<=x1; t+=864e5) if(t>=x0-1) days.push(t);
     const every=Math.max(1,Math.ceil(days.length/12),Math.ceil(days.length*78/(w-L-R)));
     days.forEach((t,i)=>{const x=X(t); c.strokeStyle='#18233b'; c.beginPath();c.moveTo(x,T);c.lineTo(x,h-B);c.stroke();
@@ -1052,7 +1054,7 @@ function barChart(cv,o){
 }
 
 /* =========================================================
-   11) LOCAL 20-DAY FORECAST
+   11) LOCAL 30-DAY FORECAST (see runLocal / openDay below)
    ========================================================= */
 const WMO={0:['☀️','Clear'],1:['🌤️','Mostly clear'],2:['⛅','Partly cloudy'],3:['☁️','Cloudy'],45:['🌫️','Fog'],48:['🌫️','Freezing fog'],
   51:['🌦️','Light drizzle'],53:['🌦️','Drizzle'],55:['🌧️','Heavy drizzle'],56:['🌧️','Freezing drizzle'],57:['🌧️','Freezing drizzle'],
@@ -1082,6 +1084,45 @@ function ensDaily(j){
 const pct=(arr,q)=>{const a=arr.slice().sort((x,y)=>x-y); const i=(a.length-1)*q, lo=Math.floor(i); return a[lo]+(a[Math.ceil(i)]-a[lo])*(i-lo);};
 const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
 
+const LX={}; // current location's data: loc, D, H, days, ens, clim, nws, models
+const LOCAL_DAYS=30;
+const DAY_MODELS=[['gfs_seamless','GFS'],['ecmwf_ifs025','ECMWF'],['ecmwf_aifs025_single','ECMWF AIFS'],['gem_seamless','CMC (GEM)'],['icon_seamless','ICON'],
+  ['ukmo_seamless','UKMO'],['ncep_nbm_conus','NBM'],['jma_seamless','JMA'],['meteofrance_seamless','ARPEGE'],['ncep_aigfs025','AIGFS'],
+  ['ncep_rrfs_conus','RRFS 3 km'],['gfs_hrrr','HRRR'],['gem_regional','CMC RDPS']];
+const dkey=d=>`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+const fmtDay=d=>`${DOW[d.getDay()]} ${MON[d.getMonth()]} ${d.getDate()}`;
+const compass=deg=>deg==null?'':['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(deg/22.5)%16];
+const r0=v=>v==null||!isFinite(v)?'–':Math.round(v);
+
+/* EC46 daily members -> {date:[{hi,lo,p,s}]} */
+function ec46Daily(j){
+  const d=j.daily, H=members(d,'temperature_2m_max'), L=members(d,'temperature_2m_min'), P=members(d,'precipitation_sum'), S=members(d,'snowfall_sum'), out={};
+  d.time.forEach((t,i)=>{ const per=H.map((m,k)=>{ const hi=m.y[i], lo=L[k]?.y[i]; if(hi==null||lo==null) return null; return {hi,lo,p:P[k]?.y[i]||0,s:S[k]?.y[i]||0}; }).filter(Boolean); if(per.length) out[t]=per; });
+  return out;
+}
+
+/* Normals (1991–2020) and history for every calendar date, from ERA5 reanalysis. Cached per spot. */
+async function loadClimate(loc){
+  const ck=`wx.clim2.${loc.lat},${loc.lon}`;
+  try{ const c=JSON.parse(store.get(ck)||'null'); if(c && c.v===2 && Date.now()-c.t<20*864e5) return c; }catch(e){}
+  const end=new Date(Date.now()-7*864e5).toISOString().slice(0,10);
+  const r=await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${loc.lat}&longitude=${loc.lon}&start_date=1991-01-01&end_date=${end}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum&timezone=auto&temperature_unit=fahrenheit&precipitation_unit=inch`);
+  const j=await r.json(); if(!j.daily) throw new Error(j.reason||'no climate data');
+  const d=j.daily, byMD={};
+  d.time.forEach((t,i)=>{ const md=t.slice(5), y=+t.slice(0,4); (byMD[md]=byMD[md]||[]).push({y,hi:d.temperature_2m_max[i],lo:d.temperature_2m_min[i],p:d.precipitation_sum[i]||0,s:d.snowfall_sum[i]||0}); });
+  const mds=Object.keys(byMD).sort(), out={v:2,t:Date.now(),first:+d.time[0].slice(0,4),last:+d.time[d.time.length-1].slice(0,4),n:{},rec:{},yrs:{}};
+  mds.forEach((md,k)=>{ // normals: 1991–2020, ±7 calendar days
+    let hs=[],ls=[],ps=0,ss=0,n=0; for(let o=-7;o<=7;o++){ const m2=mds[(k+o+mds.length)%mds.length]; (byMD[m2]||[]).forEach(x=>{ if(x.y>2020||x.hi==null) return; hs.push(x.hi); ls.push(x.lo); if(x.p>=0.01) ps++; if(x.s>=0.1) ss++; n++; }); }
+    if(n) out.n[md]=[+mean(hs).toFixed(1),+mean(ls).toFixed(1),Math.round(100*ps/n),Math.round(100*ss/n)];
+    const xs=byMD[md].filter(x=>x.hi!=null); if(!xs.length) return;
+    const wh=xs.reduce((a,b)=>b.hi>a.hi?b:a), cl=xs.reduce((a,b)=>b.lo<a.lo?b:a), bs=xs.reduce((a,b)=>b.s>a.s?b:a), bp=xs.reduce((a,b)=>b.p>a.p?b:a);
+    out.rec[md]=[+wh.hi.toFixed(0),wh.y,+cl.lo.toFixed(0),cl.y,+bs.s.toFixed(1),bs.y,+bp.p.toFixed(2),bp.y];
+    out.yrs[md]=xs.slice(-10).reverse().map(x=>[x.y,Math.round(x.hi),Math.round(x.lo),+x.p.toFixed(2),+x.s.toFixed(1)]); });
+  try{ store.set(ck,JSON.stringify(out)); }catch(e){}
+  return out;
+}
+const normFor=key=>LX.clim&&LX.clim.n[key.slice(5)];
+
 async function runLocal(zip){
   zip=(zip||$('zipIn').value).trim();
   if(!/^\d{5}$/.test(zip)){$('locStatus').textContent='Enter a 5-digit US ZIP code.';return;}
@@ -1089,57 +1130,219 @@ async function runLocal(zip){
   let loc; try{loc=await geocodeZip(zip);}catch(e){$('locStatus').textContent=e.message;return;}
   store.set('wx.loc',JSON.stringify(loc)); store.set('wx.zip',zip); saveLoc(loc); checkAlerts();
   $('ptLoc').textContent=loc.name; $('pmLoc').textContent=loc.name;
-  $('locStatus').innerHTML='<span class="spinner"></span> Loading models &amp; ensembles…';
-  const det=fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,precipitation_probability_max,wind_speed_10m_max&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph`).then(r=>r.ok?r.json():null).catch(()=>null);
+  $('locStatus').innerHTML='<span class="spinner"></span> Loading models &amp; ensembles (30 days)…';
+  Object.keys(LX).forEach(k=>delete LX[k]); LX.loc=loc;
+  const det=fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,sunrise,sunset,daylight_duration,uv_index_max&hourly=temperature_2m,apparent_temperature,dew_point_2m,relative_humidity_2m,precipitation_probability,precipitation,rain,showers,snowfall,snow_depth,weather_code,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m,wind_direction_10m&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph`).then(r=>r.ok?r.json():null).catch(()=>null);
   const vars='temperature_2m,precipitation,snowfall';
   const gefs=fetchEnsemble('gefs',loc.lat,loc.lon,vars).catch(()=>null);
   const ecm=fetchEnsemble('ecmwf',loc.lat,loc.lon,vars).catch(()=>null);
   const gem=fetchEnsemble('gem',loc.lat,loc.lon,vars).catch(()=>null);
+  const e46=fetchSeasonal(loc,46).catch(()=>null);
   const nws=loadNWS(loc);
-  const [D,G,E,C]=await Promise.all([det,gefs,ecm,gem]);
+  const clim=loadClimate(loc).then(c=>{ LX.clim=c; if(LX.days) renderLocal(); }).catch(()=>{});
+  const [D,G,E,C,X]=await Promise.all([det,gefs,ecm,gem,e46]);
   if(!D&&!G){$('locStatus').textContent='Forecast data couldn\'t load. Check your connection and try again.';return;}
-  const gd=G?ensDaily(G):{}, ed=E?ensDaily(E):{}, cd=C?ensDaily(C):{};
-  // Build 20 days starting from today (location time)
-  const startStr=(D&&D.daily.time[0])||Object.keys(gd)[0];
+  LX.D=D; LX.ens={gefs:G?ensDaily(G):{}, ecmwf:E?ensDaily(E):{}, gem:C?ensDaily(C):{}, ec46:X&&X.daily?ec46Daily(X):{}};
+  const startStr=(D&&D.daily.time[0])||Object.keys(LX.ens.gefs)[0];
   const start=new Date(startStr+'T12:00'); const days=[];
-  for(let i=0;i<20;i++){
-    const d=new Date(start.getTime()+i*864e5); const key=`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
-    const di=D?D.daily.time.indexOf(key):-1; const mem=[...(gd[key]||[]),...(ed[key]||[]),...(cd[key]||[])];
-    const day={date:d,key,src:di>=0?'det':'ens',n:mem.length};
+  for(let i=0;i<LOCAL_DAYS;i++){
+    const d=new Date(start.getTime()+i*864e5), key=dkey(d), di=D?D.daily.time.indexOf(key):-1;
+    const by={gefs:LX.ens.gefs[key]||[], ecmwf:LX.ens.ecmwf[key]||[], gem:LX.ens.gem[key]||[]};
+    if(!by.ecmwf.length) by.ec46=LX.ens.ec46[key]||[]; // EC46 fills in after ECMWF ENS ends (day 15)
+    const mem=Object.values(by).flat();
+    const day={date:d,key,i,src:di>=0?'det':'ens',n:mem.length,by,di};
     if(mem.length){ day.snowPct=Math.round(100*mem.filter(m=>m.s>=0.1).length/mem.length); day.snow1=Math.round(100*mem.filter(m=>m.s>=1).length/mem.length);
-      day.rainPct=Math.round(100*mem.filter(m=>m.p>=0.01).length/mem.length); const his=mem.map(m=>m.hi); day.band=[pct(his,.1),pct(his,.9)];
-      day.eHi=mean(his); day.eLo=mean(mem.map(m=>m.lo)); day.eP=mean(mem.map(m=>m.p)); day.eS=mean(mem.map(m=>m.s)); }
+      day.rainPct=Math.round(100*mem.filter(m=>m.p>=0.01).length/mem.length); const his=mem.map(m=>m.hi), los=mem.map(m=>m.lo); day.band=[pct(his,.1),pct(his,.9)]; day.lband=[pct(los,.1),pct(los,.9)];
+      day.eHi=pct(his,.5); day.eLo=pct(los,.5); day.eP=mean(mem.map(m=>m.p)); day.eS=mean(mem.map(m=>m.s)); }
     if(di>=0){const x=D.daily; day.hi=x.temperature_2m_max[di]; day.lo=x.temperature_2m_min[di]; day.p=x.precipitation_sum[di]; day.s=x.snowfall_sum[di];
-      day.pop=x.precipitation_probability_max[di]; day.wind=x.wind_speed_10m_max[di]; day.code=x.weather_code[di];}
+      day.pop=x.precipitation_probability_max[di]; day.wind=x.wind_speed_10m_max[di]; day.gust=x.wind_gusts_10m_max?.[di]; day.wdir=x.wind_direction_10m_dominant?.[di]; day.code=x.weather_code[di];}
     else if(mem.length){day.hi=day.eHi; day.lo=day.eLo; day.p=day.eP; day.s=day.eS; day.pop=day.rainPct; day.wind=null;
       day.code= day.snowPct>=50&&day.eS>=0.2?73 : day.snowPct>=30?71 : day.rainPct>=60?63 : day.rainPct>=35?80 : 2;}
     if(day.hi==null) continue; days.push(day);
   }
-  renderLocal(loc,D,days,!!G,!!E);
-  $('locStatus').textContent=`Updated ${new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})} · ensembles: ${G?'GEFS ✓':'GEFS ✗'} ${E?'ECMWF ✓':'ECMWF ✗'} ${C?'GEPS ✓':'GEPS ✗'}`;
-  await nws;
+  days.forEach((d,k)=>d.i=k); LX.days=days;
+  renderLocal();
+  const ok=(o,n)=>o?`${n} ✓`:`${n} ✗`;
+  $('locStatus').textContent=`Updated ${new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})} · ${days.length} days · ${ok(G,'GEFS')} ${ok(E,'ECMWF')} ${ok(C,'GEPS')} ${ok(X&&X.daily,'ECMWF extended')}`;
+  await nws; await clim;
 }
-function renderLocal(loc,D,days,hasG,hasE){
+function renderLocal(){
+  const loc=LX.loc, D=LX.D, days=LX.days; if(!days) return;
   $('localOut').style.display='';
   $('placeName').textContent=`${loc.name} ${loc.zip}`;
   $('placeMeta').textContent=`${loc.lat}°, ${loc.lon}°${D?' · '+D.timezone:''}`;
   if(D&&D.current){const c=D.current, w=WMO[c.weather_code]||['',''];
-    $('nowBox').innerHTML=`<span style="font-size:26px">${w[0]}</span> <b style="font-size:22px">${Math.round(c.temperature_2m)}°F</b> ${w[1]}<br>Feels ${Math.round(c.apparent_temperature)}° · Wind ${Math.round(c.wind_speed_10m)} mph · RH ${c.relative_humidity_2m}%`;}
+    $('nowBox').innerHTML=`<span style="font-size:26px">${w[0]}</span> <b style="font-size:22px">${Math.round(c.temperature_2m)}°F</b> ${w[1]}<br>Feels ${Math.round(c.apparent_temperature)}° · Wind ${Math.round(c.wind_speed_10m)} mph · RH ${c.relative_humidity_2m}% · <a href="#" id="nowHourly">hour by hour →</a>`;
+    $('nowHourly').onclick=e=>{e.preventDefault(); openDay(0,'hourly');};}
   $('days').innerHTML=days.map((d,i)=>{const w=WMO[d.code]||['❔',''];
-    const sp=d.snowPct!=null?d.snowPct:(d.s>0?null:0);
-    return `<div class="day ${d.src==='ens'?'ens':''}" title="${w[1]}">
+    const sp=d.snowPct!=null?d.snowPct:(d.s>0?null:0), nm=normFor(d.key), an=nm?d.hi-nm[0]:null;
+    return `<button type="button" class="day ${d.src==='ens'?'ens':''}" data-i="${i}" title="${w[1]} — click for details">
       <span class="tag">${d.src==='ens'?'ENS · ':''}D${i+1}</span>
-      <div class="dname">${i===0?'Today':DOW[d.date.getDay()]}</div><div class="ddate">${MON[d.date.getMonth()]} ${d.date.getDate()}</div>
+      <div class="dname">${i===0?'Today':i===1?'Tomorrow':DOW[d.date.getDay()]}</div><div class="ddate">${MON[d.date.getMonth()]} ${d.date.getDate()}</div>
       <div class="ico">${w[0]}</div>
       <div><span class="hi">${Math.round(d.hi)}°</span> / <span class="lo">${Math.round(d.lo)}°</span></div>
+      ${an!=null?`<div class="anom ${an>=0?'warm':'cold'}">${an>=0?'+':''}${Math.round(an)}° vs normal</div>`:''}
       <div class="meta">💧 ${d.pop!=null?Math.round(d.pop)+'%':'–'} · ${(d.p||0).toFixed(2)}"<br>
       ❄️ <span class="snowpct">${sp==null?'–':sp+'%'}</span> snow${d.s>=0.05?` · ${(+d.s).toFixed(1)}"`:''}${d.snow1>0?`<br><span class="muted">≥1in: ${d.snow1}%</span>`:''}</div>
-      <div class="snowbar"><i style="width:${sp||0}%"></i></div></div>`;}).join('');
-  const x=days.map(d=>d.date.getTime());
-  lineChart($('tChart'),{x,series:[{y:days.map(d=>d.hi),color:'#f87171',w:2.5,dots:true},{y:days.map(d=>d.lo),color:'#60a5fa',w:2.5,dots:true}],
-    band:days.map(d=>d.band||null), unit:'°', freeze:32});
-  barChart($('sChart'),{labels:days.map(d=>`${d.date.getMonth()+1}/${d.date.getDate()}`), a:days.map(d=>d.snowPct??null), b:days.map(d=>d.snow1??null)});
+      <div class="snowbar"><i style="width:${sp||0}%"></i></div></button>`;}).join('');
+  $('days').querySelectorAll('.day').forEach(b=>b.onclick=()=>openDay(+b.dataset.i));
+  const x=days.map(d=>d.date.getTime()), nrm=days.map(d=>normFor(d.key));
+  const series=[{y:days.map(d=>d.hi),color:'#f87171',w:2.5,dots:true},{y:days.map(d=>d.lo),color:'#60a5fa',w:2.5,dots:true}];
+  if(nrm.some(Boolean)) series.push({y:nrm.map(n=>n?n[0]:null),color:'rgba(248,113,113,.55)',w:1.2,dash:[4,4]},{y:nrm.map(n=>n?n[1]:null),color:'rgba(96,165,250,.55)',w:1.2,dash:[4,4]});
+  lineChart($('tChart'),{x,series,band:days.map(d=>d.band||null), unit:'°', freeze:32});
+  barChart($('sChart'),{labels:days.map(d=>`${d.date.getMonth()+1}/${d.date.getDate()}`), a:days.map(d=>d.snowPct??null), b:days.map(d=>d.snow1??null), dimFrom:days.findIndex(d=>d.src==='ens')<0?99:days.findIndex(d=>d.src==='ens')});
+  // click a chart to open that day
+  $('tChart').onclick=e=>{ const r=$('tChart').getBoundingClientRect(), f=(e.clientX-r.left-42)/(r.width-52); openDay(Math.max(0,Math.min(days.length-1,Math.round(f*(days.length-1))))); };
+  $('sChart').onclick=e=>{ const r=$('sChart').getBoundingClientRect(), f=(e.clientX-r.left-36)/(r.width-44); openDay(Math.max(0,Math.min(days.length-1,Math.floor(f*days.length)))); };
+  if($('dayModal')&&$('dayModal').classList.contains('open')) dayRender();
 }
+
+/* ---------- Day detail panel ---------- */
+const DM={i:0,tab:'overview'};
+function ensureDayModal(){
+  if($('dayModal')) return;
+  const m=document.createElement('div'); m.id='dayModal'; m.className='dm-wrap';
+  m.innerHTML=`<div class="dm-shade" data-close></div><div class="dm" role="dialog" aria-modal="true" aria-labelledby="dmTitle">
+    <div class="dm-head"><button class="iconbtn" id="dmPrev" aria-label="Previous day">‹</button><div class="dm-title"><div id="dmTitle"></div><div class="small muted" id="dmSub"></div></div>
+      <button class="iconbtn" id="dmNext" aria-label="Next day">›</button><button class="iconbtn" data-close aria-label="Close">✕</button></div>
+    <div class="seg dm-tabs" id="dmTabs"></div><div class="dm-body" id="dmBody"></div></div>`;
+  document.body.appendChild(m);
+  m.querySelectorAll('[data-close]').forEach(x=>x.onclick=closeDay);
+  $('dmPrev').onclick=()=>openDay(DM.i-1); $('dmNext').onclick=()=>openDay(DM.i+1);
+  document.addEventListener('keydown',e=>{ if(!m.classList.contains('open')) return;
+    if(e.key==='Escape') closeDay(); else if(e.key==='ArrowLeft') openDay(DM.i-1); else if(e.key==='ArrowRight') openDay(DM.i+1); });
+}
+function openDay(i,tab){
+  if(!LX.days||!LX.days.length) return; ensureDayModal();
+  DM.i=Math.max(0,Math.min(LX.days.length-1,i)); if(tab) DM.tab=tab;
+  const m=$('dayModal'); if(!m.classList.contains('open')){ DM.ret=document.activeElement; m.classList.add('open'); document.body.classList.add('dm-lock'); }
+  dayRender(); $('dmBody').scrollTop=0;
+}
+function closeDay(){ const m=$('dayModal'); if(!m) return; m.classList.remove('open'); document.body.classList.remove('dm-lock'); if(DM.ret&&DM.ret.focus) DM.ret.focus(); }
+function dayTabs(d){ const t=[['overview','Overview']]; if(d.src==='det') t.push(['hourly','Hour by hour'],['models','Models']); t.push(['ensembles','Ensembles'],['history','This date in history']); return t; }
+function dayRender(){
+  const d=LX.days[DM.i], w=WMO[d.code]||['❔',''];
+  const tabs=dayTabs(d); if(!tabs.some(t=>t[0]===DM.tab)) DM.tab='overview';
+  $('dmTitle').innerHTML=`${w[0]} ${DM.i===0?'Today · ':DM.i===1?'Tomorrow · ':''}${d.date.toLocaleDateString([], {weekday:'long', month:'long', day:'numeric'})}`;
+  $('dmSub').textContent=`Day ${DM.i+1} of ${LX.days.length} · ${esc(LX.loc.name)} · ${d.src==='det'?'blended models + ensembles':'long range: ensembles only (trends, not details)'}`;
+  $('dmPrev').disabled=DM.i===0; $('dmNext').disabled=DM.i===LX.days.length-1;
+  $('dmTabs').innerHTML=tabs.map(([k,n])=>`<button data-t="${k}" class="${k===DM.tab?'on':''}">${n}</button>`).join('');
+  $('dmTabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{ DM.tab=b.dataset.t; dayRender(); });
+  const B=$('dmBody');
+  if(DM.tab==='overview') B.innerHTML=dayOverview(d);
+  else if(DM.tab==='hourly'){ B.innerHTML=dayHourly(d); drawDayHourly(d); }
+  else if(DM.tab==='models'){ B.innerHTML='<p><span class="spinner"></span> loading 13 models…</p>'; dayModels(d).then(h=>{ if(DM.tab==='models'&&LX.days[DM.i]===d) B.innerHTML=h; }); }
+  else if(DM.tab==='ensembles') B.innerHTML=dayEnsembles(d);
+  else B.innerHTML=dayHistory(d);
+  B.querySelectorAll('[data-goto-tab]').forEach(a=>a.onclick=e=>{e.preventDefault(); DM.tab=a.dataset.gotoTab; dayRender();});
+  B.querySelectorAll('[data-goto]').forEach(a=>a.addEventListener('click',()=>closeDay()));
+}
+function hoursOf(d){ const H=LX.D&&LX.D.hourly; if(!H) return []; const out=[]; H.time.forEach((t,i)=>{ if(t.slice(0,10)===d.key) out.push(i); }); return out; }
+function hourType(H,i){ const p=H.precipitation[i]||0; if(p<0.005) return null; const sn=(H.snowfall[i]||0)/7, liq=(H.rain[i]||0)+(H.showers[i]||0), T=H.temperature_2m[i];
+  if(sn>=0.6*p) return 'SN'; if(liq>0&&T!=null&&T<=32) return 'ZR'; if(sn>0.15*p) return 'MX'; return 'RA'; }
+function stat(k,v,s,style){ return `<div class="stat"><div class="k">${k}</div><div class="v"${style?` style="${style}"`:''}>${v}</div>${s?`<div class="s">${s}</div>`:''}</div>`; }
+function dayOverview(d){
+  const nm=normFor(d.key), H=LX.D&&LX.D.hourly, idx=d.src==='det'?hoursOf(d):[], X=LX.D&&LX.D.daily, di=d.di;
+  const all=Object.values(d.by).flat(), n=all.length;
+  let h='<div class="pol-top dm-stats">';
+  const an=nm?d.hi-nm[0]:null;
+  h+=stat('High / Low',`<span style="color:var(--hot)">${r0(d.hi)}°</span> / <span style="color:var(--cold)">${r0(d.lo)}°</span>`,
+      nm?`normal ${r0(nm[0])}° / ${r0(nm[1])}° · <b class="${an>=0?'up':'down'}" style="color:${an>=0?'var(--hot)':'var(--cold)'}">${an>=0?'+':''}${Math.round(an)}°</b>`:(d.band?`likely high ${r0(d.band[0])}–${r0(d.band[1])}°`:''));
+  if(idx.length){ const ap=idx.map(i=>H.apparent_temperature[i]).filter(v=>v!=null); h+=stat('Feels like',`${r0(Math.min(...ap))}° to ${r0(Math.max(...ap))}°`,'coldest to warmest wind chill / heat index'); }
+  h+=stat('Precipitation',`${d.pop!=null?Math.round(d.pop)+'%':'–'}`,`${(d.p||0).toFixed(2)}" expected${n?` · ${d.rainPct}% of ${n} ensemble runs wet`:''}`);
+  h+=stat('Snow',`${d.snowPct!=null?d.snowPct+'%':'–'} chance`,`${d.s>=0.05?(+d.s).toFixed(1)+(d.src==='ens'?'" average of all runs · ':'" in main forecast · '):''}${d.snow1!=null?`1"+: ${d.snow1}%`:''}`,'color:var(--snow)');
+  if(d.wind!=null) h+=stat('Wind',`${r0(d.wind)} mph ${compass(d.wdir)}`,d.gust!=null?`gusts to ${r0(d.gust)} mph`:'');
+  if(X&&di>=0&&X.sunrise){ const sr=new Date(X.sunrise[di]), ss=new Date(X.sunset[di]), dl=X.daylight_duration[di]/3600;
+    h+=stat('Sun',`${sr.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})} – ${ss.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}`,`${Math.floor(dl)}h ${Math.round((dl%1)*60)}m of daylight · UV ${r0(X.uv_index_max[di])}`); }
+  if(d.band){ const sp=d.band[1]-d.band[0]; h+=stat('Confidence',sp<=6?'High':sp<=12?'Medium':'Low',`ensemble highs span ${r0(d.band[0])}–${r0(d.band[1])}° (middle 80%)`); }
+  h+='</div>';
+  if(idx.length){ // the day in four parts
+    const parts=[['Overnight',0,6],['Morning',6,12],['Afternoon',12,18],['Evening',18,24]];
+    h+=`<h4 class="dm-h">The day in four parts</h4><div class="dm-parts">`+parts.map(([nmx,a,b])=>{ const ii=idx.filter(i=>{const hr=+H.time[i].slice(11,13); return hr>=a&&hr<b;}); if(!ii.length) return '';
+      const ts=ii.map(i=>H.temperature_2m[i]), p=ii.reduce((s,i)=>s+(H.precipitation[i]||0),0), sn=ii.reduce((s,i)=>s+(H.snowfall[i]||0),0), pop=Math.max(...ii.map(i=>H.precipitation_probability[i]||0));
+      const code=ii.map(i=>H.weather_code[i]).sort((x,y)=>y-x)[0], ty=[...new Set(ii.map(i=>hourType(H,i)).filter(Boolean))];
+      return `<div class="dm-part"><b>${nmx}</b><div class="ico">${(WMO[code]||['❔'])[0]}</div><div>${(WMO[code]||['',''])[1]}</div>
+        <div><span style="color:var(--cold)">${r0(Math.min(...ts))}°</span> – <span style="color:var(--hot)">${r0(Math.max(...ts))}°</span></div>
+        <div class="small muted">💧 ${pop}% · ${p.toFixed(2)}"${sn>=0.05?` · ❄️ ${sn.toFixed(1)}"`:''}${ty.length?`<br>${ty.map(t=>PTYPE[t][0]).join(', ')}`:''}</div></div>`; }).join('')+`</div>
+      <p class="small" style="margin-top:6px"><a href="#" data-goto-tab="hourly">See every hour →</a> · <a href="#" data-goto-tab="models">Compare 13 models →</a></p>`;
+  }
+  // NWS words for this day and night
+  const per=(LX.nws||[]).filter(p=>p.startTime&&p.startTime.slice(0,10)===d.key);
+  if(per.length) h+=`<h4 class="dm-h">National Weather Service</h4>`+per.map(p=>`<p class="small" style="margin:4px 0"><b>${esc(p.name)}:</b> ${esc(p.detailedForecast)}</p>`).join('');
+  if(d.src==='ens'){
+    const nmH=nm?nm[0]:null, above=nmH!=null&&n?Math.round(100*all.filter(m=>m.hi>nmH).length/n):null;
+    h+=`<h4 class="dm-h">Long-range outlook</h4><p class="small">This far out no model can pin down a single day. What the ${n} ensemble runs agree on is the <b>pattern</b>:</p>
+      <ul class="small"><li>Most likely high: <b>${r0(d.eHi)}°</b> (80% of runs between ${r0(d.band[0])}° and ${r0(d.band[1])}°)${nm?`; normal is ${r0(nm[0])}°`:''}.</li>
+      ${above!=null?`<li><b>${above}%</b> of runs are warmer than normal for this date, ${100-above}% colder.</li>`:''}
+      <li>${d.rainPct}% of runs have some precipitation; ${d.snowPct}% have at least 0.1" of snow and ${d.snow1}% at least 1".</li></ul>
+      <p class="small"><a href="#" data-goto-tab="ensembles">See every ensemble →</a></p>`;
+  }
+  if(d.snowPct>=20) h+=`<p class="small">❄️ Snow is possible this day. The <a href="#" data-goto="winter">Winter Desk</a> has storm totals, precip type and model trends.</p>`;
+  return h;
+}
+function dayHourly(d){
+  const H=LX.D.hourly, idx=hoursOf(d); if(!idx.length) return '<p class="muted">Hourly detail is only available for the first 16 days.</p>';
+  const nowH=new Date(); const curKey=`${dkey(nowH)}T${pad2(nowH.getHours())}`;
+  const rows=idx.map(i=>{ const t=H.time[i], hr=+t.slice(11,13), w=WMO[H.weather_code[i]]||['❔',''], ty=hourType(H,i), sn=H.snowfall[i]||0, vis=H.visibility[i];
+    return `<tr class="${t.slice(0,13)===curKey?'now':''}"><td><b>${hr===0?'12 AM':hr<12?hr+' AM':hr===12?'12 PM':(hr-12)+' PM'}</b></td><td class="tl">${w[0]} ${w[1]}${ty&&ty!=='RA'?` <span class="pchip" style="background:${PTYPE[ty][1]}">${PTYPE[ty][0]}</span>`:''}</td>
+      <td style="color:var(--hot)"><b>${r0(H.temperature_2m[i])}°</b></td><td>${r0(H.apparent_temperature[i])}°</td><td>${r0(H.precipitation_probability[i])}%</td><td>${(H.precipitation[i]||0).toFixed(2)}"</td>
+      <td style="color:var(--snow)">${sn>=0.05?sn.toFixed(1)+'"':''}</td><td>${compass(H.wind_direction_10m[i])} ${r0(H.wind_speed_10m[i])}<span class="muted"> g${r0(H.wind_gusts_10m[i])}</span></td>
+      <td>${r0(H.cloud_cover[i])}%</td><td>${r0(H.relative_humidity_2m[i])}%</td><td>${r0(H.dew_point_2m[i])}°</td><td>${vis!=null?(vis/1609).toFixed(vis<16090?1:0)+' mi':''}</td></tr>`; }).join('');
+  return `<div class="card" style="padding:8px"><canvas class="chart" id="dmT" style="height:200px"></canvas>
+      <div class="legend"><span><i style="background:#f87171"></i>Temperature</span><span><i style="background:#fbbf24"></i>Feels like</span><span><i style="background:#34d399"></i>Dew point</span></div>
+      <canvas class="chart" id="dmP" style="height:130px;margin-top:8px"></canvas><div class="legend"><span><i style="background:#c4b5fd;height:8px"></i>Chance of precipitation</span></div></div>
+    <div class="scrollx" style="margin-top:10px"><table class="t dm-hours"><tr><th>Time</th><th class="tl">Conditions</th><th>Temp</th><th>Feels</th><th>Precip %</th><th>Amount</th><th>Snow</th><th>Wind mph</th><th>Clouds</th><th>Humidity</th><th>Dew pt</th><th>Visibility</th></tr>${rows}</table></div>`;
+}
+function drawDayHourly(d){
+  const H=LX.D.hourly, idx=hoursOf(d); if(!idx.length||!$('dmT')) return;
+  lineChart($('dmT'),{x:idx.map(i=>new Date(H.time[i]).getTime()),series:[{y:idx.map(i=>H.temperature_2m[i]),color:'#f87171',w:2.5,dots:true},{y:idx.map(i=>H.apparent_temperature[i]),color:'#fbbf24',w:1.5,dash:[4,3]},{y:idx.map(i=>H.dew_point_2m[i]),color:'#34d399',w:1.5}],unit:'°',freeze:32,hourly:true});
+  barChart($('dmP'),{labels:idx.map(i=>{const hr=+H.time[i].slice(11,13); return hr===0?'12a':hr<12?hr+'a':hr===12?'12p':(hr-12)+'p';}), a:idx.map(i=>H.precipitation_probability[i]), b:idx.map(()=>null), every:3, dimFrom:999});
+}
+async function dayModels(d){
+  if(!LX.models) LX.models=fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LX.loc.lat}&longitude=${LX.loc.lon}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,wind_gusts_10m_max&models=${DAY_MODELS.map(m=>m[0]).join(',')}&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&precipitation_unit=inch&wind_speed_unit=mph`)
+    .then(r=>r.json()).catch(()=>null);
+  const j=await LX.models; if(!j||!j.daily){ LX.models=null; return '<p class="muted">Model data unavailable right now — try again in a minute.</p>'; }
+  const di=j.daily.time.indexOf(d.key), g=(v,m)=>di<0?null:(j.daily[`${v}_${m}`]||[])[di];
+  const rows=DAY_MODELS.map(([id,n])=>({n,hi:g('temperature_2m_max',id),lo:g('temperature_2m_min',id),p:g('precipitation_sum',id),s:g('snowfall_sum',id),gu:g('wind_gusts_10m_max',id),c:g('weather_code',id)})).filter(r=>r.hi!=null);
+  if(!rows.length) return '<p class="muted">No model reaches this day.</p>';
+  const his=rows.map(r=>r.hi), los=rows.map(r=>r.lo), wet=rows.filter(r=>(r.p||0)>=0.01).length, snowy=rows.filter(r=>(r.s||0)>=0.1).length, maxS=Math.max(...rows.map(r=>r.s||0));
+  const hmin=Math.min(...los), hmax=Math.max(...his), X=v=>((v-hmin)/((hmax-hmin)||1)*100).toFixed(1);
+  return `<div class="pol-top dm-stats">${stat('Highs',`${r0(Math.min(...his))}–${r0(Math.max(...his))}°`,`middle model ${r0(median(his))}°`)}${stat('Lows',`${r0(Math.min(...los))}–${r0(Math.max(...los))}°`,`middle model ${r0(median(los))}°`)}
+      ${stat('Models with precip',`${wet} of ${rows.length}`,`wettest ${Math.max(...rows.map(r=>r.p||0)).toFixed(2)}"`)}${stat('Models with snow',`${snowy} of ${rows.length}`,maxS>=0.1?`most: ${maxS.toFixed(1)}"`:'none show snow','color:var(--snow)')}</div>
+    <div class="scrollx"><table class="t"><tr><th class="tl">Model</th><th></th><th>High</th><th>Low</th><th class="tl" style="min-width:160px">Low → high</th><th>Precip</th><th>Snow</th><th>Gusts</th></tr>
+    ${rows.sort((a,b)=>b.hi-a.hi).map(r=>`<tr><td class="tl"><b>${r.n}</b></td><td>${(WMO[r.c]||['❔'])[0]}</td><td style="color:var(--hot)">${r0(r.hi)}°</td><td style="color:var(--cold)">${r0(r.lo)}°</td>
+      <td class="tl"><div class="rngbar"><i style="left:${X(r.lo)}%;width:${(X(r.hi)-X(r.lo)).toFixed(1)}%"></i></div></td><td>${(r.p||0).toFixed(2)}"</td><td style="color:var(--snow)">${(r.s||0)>=0.05?(+r.s).toFixed(1)+'"':''}</td><td>${r0(r.gu)}</td></tr>`).join('')}</table></div>
+    <p class="small muted">Each model's own forecast for this calendar day (midnight to midnight, local time). Snow is the model's own snowfall, roughly 10:1. HRRR, RRFS and RDPS only reach 2–4 days ahead.</p>`;
+}
+function dayEnsembles(d){
+  const names={gefs:'GEFS (NOAA)',ecmwf:'ECMWF ENS',gem:'GEPS (Canada)',ec46:'ECMWF extended (EC46)'};
+  const sys=Object.entries(d.by).filter(([,a])=>a.length); if(!sys.length) return '<p class="muted">No ensemble data for this day.</p>';
+  const nm=normFor(d.key), P=(a,f)=>Math.round(100*a.filter(f).length/a.length);
+  const all=sys.flatMap(([,a])=>a.map(m=>m.hi)); const lo=Math.floor(Math.min(...all, nm?nm[0]:Infinity)-2), hi=Math.ceil(Math.max(...all, nm?nm[0]:-Infinity)+2), X=v=>((v-lo)/(hi-lo)*100).toFixed(2);
+  const strip=sys.map(([k,a])=>`<div class="strip"><span>${names[k]}</span><div class="strip-b">${a.map(m=>`<i style="left:${X(m.hi)}%;background:${m.s>=1?'#a78bfa':m.s>=0.1?'#c4b5fd':m.p>=0.01?'#34d399':'#f87171'}" title="${r0(m.hi)}°${m.s>=0.1?` · ${m.s.toFixed(1)}" snow`:m.p>=0.01?` · ${m.p.toFixed(2)}" precip`:''}"></i>`).join('')}${nm?`<b class="nline" style="left:${X(nm[0])}%" title="normal high ${r0(nm[0])}°"></b>`:''}</div></div>`).join('');
+  const snowAll=sys.flatMap(([,a])=>a.map(m=>m.s)), bins=[['None',0,0.1],['0.1–1"',0.1,1],['1–3"',1,3],['3–6"',3,6],['6"+',6,1e9]];
+  return `<h4 class="dm-h">Every run's high temperature</h4><div class="strips">${strip}<div class="strip"><span></span><div class="strip-ax"><span>${lo}°</span><span>${Math.round((lo+hi)/2)}°</span><span>${hi}°</span></div></div></div>
+    <div class="row small" style="gap:12px;margin:4px 0 12px"><span><i class="sw" style="background:#f87171"></i>dry</span><span><i class="sw" style="background:#34d399"></i>rain</span><span><i class="sw" style="background:#c4b5fd"></i>snow</span><span><i class="sw" style="background:#a78bfa"></i>1"+ snow</span>${nm?'<span>│ white line = normal high</span>':''}<span class="muted">Each dot is one model run.</span></div>
+    <div class="scrollx"><table class="t"><tr><th class="tl">Ensemble</th><th>Runs</th><th>High (10–90%)</th><th>Low (median)</th><th>Any precip</th><th>Snow 0.1"+</th><th>1"+</th><th>3"+</th><th>6"+</th><th>Most snow</th></tr>
+    ${sys.map(([k,a])=>{ const h=a.map(m=>m.hi), l=a.map(m=>m.lo), s=a.map(m=>m.s); return `<tr><td class="tl"><b>${names[k]}</b></td><td>${a.length}</td><td>${r0(pct(h,.1))}–${r0(pct(h,.9))}°</td><td>${r0(pct(l,.5))}°</td><td>${P(a,m=>m.p>=0.01)}%</td><td>${P(a,m=>m.s>=0.1)}%</td><td>${P(a,m=>m.s>=1)}%</td><td>${P(a,m=>m.s>=3)}%</td><td>${P(a,m=>m.s>=6)}%</td><td>${Math.max(...s).toFixed(1)}"</td></tr>`; }).join('')}</table></div>
+    <h4 class="dm-h">Snow amounts across all ${snowAll.length} runs</h4>${bins.map(([n,a,b])=>{ const c=snowAll.filter(v=>v>=a&&v<b).length, p=Math.round(100*c/snowAll.length); return `<div class="hbar"><span>${n}</span><span class="bar"><i style="width:${p}%"></i></span><b>${p}%</b></div>`; }).join('')}
+    <p class="small muted">Ensembles run the same model many times with slightly different starting conditions. The spread shows how sure the forecast is: tightly bunched dots mean high confidence.</p>`;
+}
+function dayHistory(d){
+  const C=LX.clim; if(!C) return '<p><span class="spinner"></span> Loading 35 years of history for this spot… <a href="#" data-goto-tab="history">refresh</a></p>';
+  const md=d.key.slice(5), nm=C.n[md], rc=C.rec[md], ys=C.yrs[md]||[], dl=d.date.toLocaleDateString([], {month:'long', day:'numeric'});
+  if(!nm||!rc) return '<p class="muted">No history for this date.</p>';
+  return `<div class="pol-top dm-stats">${stat('Normal high / low',`<span style="color:var(--hot)">${r0(nm[0])}°</span> / <span style="color:var(--cold)">${r0(nm[1])}°</span>`,'1991–2020 average')}
+      ${stat('Chance of precip',`${nm[2]}%`,'share of days around this date with 0.01"+')}${stat('Chance of snow',`${nm[3]}%`,'share of days around this date with 0.1"+','color:var(--snow)')}
+      ${stat('This forecast',`${d.hi-nm[0]>=0?'+':''}${Math.round(d.hi-nm[0])}°`,`high of ${r0(d.hi)}° vs normal ${r0(nm[0])}°`,`color:${d.hi>=nm[0]?'var(--hot)':'var(--cold)'}`)}</div>
+    <h4 class="dm-h">Extremes on ${dl} since ${C.first}</h4>
+    <table class="t small"><tr><td class="tl">Warmest high</td><td><b style="color:var(--hot)">${rc[0]}°</b> in ${rc[1]}</td></tr><tr><td class="tl">Coldest low</td><td><b style="color:var(--cold)">${rc[2]}°</b> in ${rc[3]}</td></tr>
+      <tr><td class="tl">Most snow</td><td>${rc[4]>=0.1?`<b style="color:var(--snow)">${rc[4]}"</b> in ${rc[5]}`:'none in this period'}</td></tr><tr><td class="tl">Most precipitation</td><td>${rc[6]}" in ${rc[7]}</td></tr></table>
+    <h4 class="dm-h">${dl} in recent years</h4>
+    <table class="t small"><tr><th>Year</th><th>High</th><th>Low</th><th>Precip</th><th>Snow</th></tr>${ys.map(([y,h,l,p,s])=>`<tr><td>${y}</td><td style="color:var(--hot)">${h}°</td><td style="color:var(--cold)">${l}°</td><td>${p?p.toFixed(2)+'"':''}</td><td style="color:var(--snow)">${s>=0.1?s+'"':''}</td></tr>`).join('')}</table>
+    <p class="small muted">From ERA5 reanalysis (about a 15-mile grid), not an official weather station, so single-day extremes can differ from official records. Normals use a 15-day window around the date.</p>`;
+}
+
 async function loadNWS(loc){
   $('alerts').innerHTML=''; $('nwsText').innerHTML='<span class="spinner"></span>';
   try{
@@ -1147,9 +1350,9 @@ async function loadNWS(loc){
     const pr=p.properties||{}; if(pr.radarStation){$('radSite').value=pr.radarStation;}
     fetch(`https://api.weather.gov/alerts/active?point=${loc.lat},${loc.lon}`).then(r=>r.json()).then(a=>{
       $('alerts').innerHTML=(a.features||[]).map(f=>`<div class="alert"><b>⚠ ${f.properties.event}</b> — ${f.properties.headline||''}</div>`).join('');}).catch(()=>{});
-    const f=await (await fetch(pr.forecast)).json();
+    const f=await (await fetch(pr.forecast)).json(); LX.nws=f.properties.periods||[];
     $('nwsText').innerHTML=`<div class="muted" style="margin-bottom:6px">NWS ${pr.cwa||''} · nearest radar ${pr.radarStation||'?'} (<a href="#" id="radJump">view loop</a>)</div>`+
-      f.properties.periods.slice(0,10).map(x=>`<p style="margin:4px 0"><b>${x.name}:</b> ${x.detailedForecast}</p>`).join('');
+      f.properties.periods.slice(0,14).map(x=>`<p style="margin:4px 0"><b>${x.name}:</b> ${x.detailedForecast}</p>`).join('');
     const j=$('radJump'); if(j)j.onclick=e=>{e.preventDefault(); showTab('radar'); loadRadar(pr.radarStation);};
   }catch(e){$('nwsText').textContent='NWS forecast unavailable for this location right now.';}
 }
@@ -1381,7 +1584,7 @@ async function initHome(){
     $('homeZipGo').onclick=async()=>{const z=$('homeZip').value.trim(); if(!/^\d{5}$/.test(z)){$('homeZipMsg').textContent='Enter a 5-digit ZIP.';return;} try{useLoc(await geocodeZip(z));}catch(e){$('homeZipMsg').textContent=e.message;}};
     $('homeZip').onkeydown=e=>{if(e.key==='Enter')$('homeZipGo').click();}; return;
   }
-  H.innerHTML=`<div class="card hcard wide">${polHome()}</div>`+homeCard('hNow',`Now · ${esc(L.name)}`,'<a href="#" data-goto="local" class="small">20-day →</a>')+homeCard('hAlerts','Alerts')+
+  H.innerHTML=`<div class="card hcard wide">${polHome()}</div>`+homeCard('hNow',`Now · ${esc(L.name)}`,'<a href="#" data-goto="local" class="small">30-day →</a>')+homeCard('hAlerts','Alerts')+
     homeCard('hSnow','Snow Next 7 Days · by Model','<a href="#" data-goto="winter" class="small">Winter Desk →</a>')+homeCard('hSnowDay','Snow Day Odds')+
     homeCard('hRadar','Radar','<a href="#" data-goto="radar" class="small">Full radar →</a>')+homeCard('hRuns','Model Run Status','<button class="btn" id="hRunsGo">Check now</button>')+
     `<div class="card hcard wide">${links}</div>`;
