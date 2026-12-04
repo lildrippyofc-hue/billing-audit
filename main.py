@@ -5096,8 +5096,29 @@ def _compute_dock_alerts(trucks: List[Dict[str, Any]], business_date: str, free_
 
 
 def _post_alert_webhook(url: str, text: str) -> None:
-    # "text" is Slack's key, "content" is Discord's; each ignores the other.
-    resp = req_lib.post(url, json={"text": text, "content": text}, timeout=10)
+    """Send an alert. The format follows the address: ntfy.sh (a free phone push app) gets plain text, Microsoft Teams (Workflows
+    or the older connector) gets a message card, anything else gets the Slack / Discord JSON."""
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    if host == "ntfy.sh" or host.endswith(".ntfy.sh"):
+        # ntfy shows the first line as the notification and the rest when opened; the header must be plain ASCII.
+        resp = req_lib.post(url, data=text.encode("utf-8"), headers={"Title": "Dock alerts", "Priority": "high"}, timeout=10)
+    elif host.endswith("webhook.office.com") or host.endswith("logic.azure.com") or "powerautomate" in host or host.endswith("powerplatform.com"):
+        card = {
+            "type": "message",
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard", "version": "1.4",
+                    "body": [{"type": "TextBlock", "text": text.replace("\n", "\n\n"), "wrap": True}],
+                },
+            }],
+        }
+        resp = req_lib.post(url, json=card, timeout=10)
+    else:
+        # "text" is Slack's key, "content" is Discord's; each ignores the other.
+        resp = req_lib.post(url, json={"text": text, "content": text}, timeout=10)
     resp.raise_for_status()
 
 

@@ -5347,6 +5347,15 @@
 #myPortalMnPanel .portal-ctrl-cluster .lookup-input { max-width: 220px; }
 #stormDeskLink[hidden] { display: none !important; }
 </style>
+<style id="mobile-portal-fix">
+/* Phone widths: the button groups on both dashboards used to run off the right edge and get cut off. Let them wrap. */
+@media (max-width: 700px) {
+  #myPortalPanel .portal-ctrl-cluster, #myPortalMnPanel .portal-ctrl-cluster { flex-wrap: wrap; max-width: 100%; }
+  #myPortalPanel .portal-ctrl-sep, #myPortalMnPanel .portal-ctrl-sep { display: none; }
+  #myPortalPanel .portal-staffing-wrap, #myPortalMnPanel .portal-staffing-wrap { flex-wrap: wrap; }
+  #myPortalPanel .portal-controls-strip, #myPortalMnPanel .portal-controls-strip { gap: 6px; }
+}
+</style>
 </head>
 <body>
 
@@ -7615,6 +7624,7 @@
           <div class="portal-vendor-toolbar">
             <div class="table-title">Vendor Turn-Time History</div>
             <button type="button" id="portalVendorRefreshBtn" class="portal-ctrl-btn" style="font-size:0.82em;">&#x21BB; Refresh</button>
+            <button type="button" id="portalVendorBackfillBtn" class="portal-ctrl-btn" style="font-size:0.82em;" title="Fill turn-time and no-show history from the last 7 days of OKS DMS shifts">Load last 7 days</button>
             <span id="portalVendorMeta" style="font-size:0.78em; color:var(--muted,#718096);"></span>
           </div>
           <div class="vendor-grid" id="portalVendorGrid">
@@ -7956,7 +7966,7 @@
             </div>
             <div class="portal-4am-wrap">
               <div class="portal-4am-timer" id="portalMn4amTimer">--:--:--</div>
-              <div class="portal-4am-sublabel">to 4:00 AM</div>
+              <div class="portal-4am-sublabel">to 5:00 AM</div>
             </div>
           </div>
           <!-- Row 2: Controls -->
@@ -10524,7 +10534,7 @@
         if (els.portalMnLiveDot) els.portalMnLiveDot.style.opacity = dp.s % 2 === 0 ? "1" : "0.3";
         const timerMn = document.getElementById("portalMn4amTimer");
         if (timerMn) {
-          const totalSecMn = Math.floor((dockNextHourMs(4, now.getTime()) - now) / 1000);
+          const totalSecMn = Math.floor((dockNextHourMs(5, now.getTime()) - now) / 1000);   // Minnesota's goal is 5 AM
           const hhMn = Math.floor(totalSecMn / 3600);
           const mmMn = String(Math.floor((totalSecMn % 3600) / 60)).padStart(2, "0");
           const ssMn = String(totalSecMn % 60).padStart(2, "0");
@@ -10967,6 +10977,24 @@
     (function() {
       const btn = document.getElementById("portalVendorRefreshBtn");
       if (btn) btn.addEventListener("click", renderPortalVendorView);
+      const backfillBtn = document.getElementById("portalVendorBackfillBtn");
+      if (backfillBtn) backfillBtn.addEventListener("click", function() {
+        const label = backfillBtn.textContent;
+        backfillBtn.disabled = true;
+        backfillBtn.textContent = "Loading from DMS...";
+        fetch(apiUrl("/api/portal/learn-history?days=7"), { method: "POST" })
+          .then(function(r) { return r.json(); })
+          .then(function(data) {
+            if (data && data.ok) {
+              showToast("Learned " + (data.total_learned || 0) + " trucks from the last " + (data.days || 7) + " days of OKS DMS.");
+              renderPortalVendorView();
+            } else {
+              showToast("Could not load history: " + ((data && data.detail) || "DMS unavailable."));
+            }
+          })
+          .catch(function() { showToast("Could not load history - could not reach DMS."); })
+          .finally(function() { backfillBtn.disabled = false; backfillBtn.textContent = label; });
+      });
     })();
     if (els.portalShiftReportBtn) {
       els.portalShiftReportBtn.addEventListener("click", portalOpenShiftReport);
