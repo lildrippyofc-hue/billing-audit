@@ -312,6 +312,19 @@ def init_db():
             PRIMARY KEY (site, shift_date, truck_ref)
         );
 
+        -- People who asked for text-message alerts from a dashboard. One row per phone number per site; kinds is a JSON list of
+        -- the alert kinds they want. active goes to 0 when the person replies STOP (the phone carrier then refuses our messages).
+        CREATE TABLE IF NOT EXISTS sms_subscriptions (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            site        TEXT NOT NULL,
+            username    TEXT NOT NULL,
+            phone       TEXT NOT NULL,
+            kinds       TEXT NOT NULL,
+            active      INTEGER NOT NULL DEFAULT 1,
+            created_at  TEXT NOT NULL,
+            UNIQUE (site, phone)
+        );
+
         -- Slack/webhook alerts already sent on a business date, so a deploy does not send them all again.
         CREATE TABLE IF NOT EXISTS alert_sent (
             dedupe_key    TEXT PRIMARY KEY,
@@ -5122,15 +5135,197 @@ def _post_alert_webhook(url: str, text: str) -> None:
     resp.raise_for_status()
 
 
+# ── Text-message alerts (Twilio) ─────────────────────────────────────────────
+# People turn these on from the "Text alerts" button on their dashboard: they enter their own phone number and pick which kinds of
+# alert they want. Off until TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and either TWILIO_FROM (a Twilio number, +1...) or
+# TWILIO_MESSAGING_SERVICE_SID are set on Railway. Carriers require the sender to be registered for business texting.
+
+_SMS_KINDS = {
+    "detention": "Detention threshold reached",
+    "urgent": "Detention risk (under 30 minutes left)",
+    "needstart": "Unload start overdue",
+    "unloaderdelay": "Unloader delay",
+    "recdelay": "Receiving not started",
+}
+_SMS_DEFAULT_KINDS = ["detention", "urgent", "needstart"]
+_SMS_MAX_PER_SITE = 40
+_SMS_MAX_PER_LOGIN = 5
+
+
+def _sms_configured() -> bool:
+    return bool(os.environ.get("TWILIO_ACCOUNT_SID", "").strip() and os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+                and (os.environ.get("TWILIO_FROM", "").strip() or os.environ.get("TWILIO_MESSAGING_SERVICE_SID", "").strip()))
+
+
+def _sms_normalize_phone(raw: str) -> str:
+    """US numbers only: 10 digits (or 11 starting with 1), returned as +1XXXXXXXXXX. Empty string if it does not look right."""
+    digits = re.sub(r"\D", "", raw or "")
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if len(digits) != 10 or digits[0] in "01" or digits[3] in "01":
+        return ""
+    return "+1" + digits
+
+
+def _sms_mask(phone: str) -> str:
+    return "(***) ***-" + phone[-4:] if len(phone) >= 4 else "***"
+
+
+def _sms_send(to: str, body: str) -> Optional[int]:
+    """Send one text. Returns None when it went out, or the Twilio error code (21610 = the person replied STOP)."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    data = {"To": to, "Body": body[:600]}
+    if os.environ.get("TWILIO_MESSAGING_SERVICE_SID", "").strip():
+        data["MessagingServiceSid"] = os.environ["TWILIO_MESSAGING_SERVICE_SID"].strip()
+    else:
+        data["From"] = os.environ.get("TWILIO_FROM", "").strip()
+    resp = req_lib.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json", data=data, auth=(sid, token), timeout=15)
+    if resp.status_code < 300:
+        return None
+    try:
+        code = int(resp.json().get("code") or resp.status_code)
+    except Exception:
+        code = resp.status_code
+    if code != 21610:
+        print(f"[sms] Twilio refused a text (code {code}): {resp.text[:200]}")
+    return code
+
+
+def _sms_subscribers(site: str) -> List[Dict[str, Any]]:
+    try:
+        conn = get_db()
+        rows = conn.execute("SELECT id, phone, kinds FROM sms_subscriptions WHERE site=? AND active=1", (site,)).fetchall()
+        conn.close()
+    except Exception as exc:
+        print(f"[sms] could not read subscribers: {exc}")
+        return []
+    out = []
+    for sub_id, phone, kinds in rows:
+        try:
+            kind_list = [k for k in json.loads(kinds) if k in _SMS_KINDS]
+        except Exception:
+            kind_list = []
+        if kind_list:
+            out.append({"id": sub_id, "phone": phone, "kinds": set(kind_list)})
+    return out
+
+
+def _sms_send_alerts(sub: Dict[str, Any], site: str, texts: List[str]) -> None:
+    """One text per cycle per person: the first few alerts, then how many more there are."""
+    lines = [re.sub(r"^\[[^\]]+\]\s*", "", t) for t in texts[:4]]
+    body = f"{site} dock alert:\n" + "\n".join(lines)
+    if len(texts) > 4:
+        body += f"\n+{len(texts) - 4} more on the dashboard"
+    try:
+        code = _sms_send(sub["phone"], body)
+        if code == 21610:                       # they replied STOP: stop texting them
+            conn = get_db()
+            conn.execute("UPDATE sms_subscriptions SET active=0 WHERE id=?", (sub["id"],))
+            conn.commit()
+            conn.close()
+    except Exception as exc:
+        print(f"[sms] send failed: {exc}")
+
+
+class SmsSubscribeIn(BaseModel):
+    site: str = "OKS"
+    phone: str
+    kinds: List[str] = []
+
+
+def _sms_check_login(username: str, site: str) -> None:
+    role = _ROLES.get(username, "guest")
+    if role in ("azaudit", "client", "guest"):
+        raise HTTPException(status_code=403, detail="Text alerts are not available for this login.")
+    _check_site_role(username, site)
+
+
+@app.get("/api/alerts/sms")
+def sms_status(site: str = "OKS", username: str = Depends(require_auth)):
+    site = _site_param(site)
+    _sms_check_login(username, site)
+    conn = get_db()
+    rows = conn.execute("SELECT id, phone, kinds, active FROM sms_subscriptions WHERE site=? AND username=? ORDER BY id", (site, username)).fetchall()
+    conn.close()
+    mine = []
+    for sub_id, phone, kinds, active in rows:
+        try:
+            kind_list = [k for k in json.loads(kinds) if k in _SMS_KINDS]
+        except Exception:
+            kind_list = []
+        mine.append({"id": sub_id, "phone": _sms_mask(phone), "kinds": kind_list, "active": bool(active)})
+    return {"ok": True, "enabled": _sms_configured(), "kinds": [{"key": k, "label": v} for k, v in _SMS_KINDS.items()],
+            "default_kinds": _SMS_DEFAULT_KINDS, "mine": mine}
+
+
+@app.post("/api/alerts/sms")
+def sms_subscribe(body: SmsSubscribeIn, username: str = Depends(require_auth)):
+    site = _site_param(body.site)
+    _sms_check_login(username, site)
+    if not _sms_configured():
+        raise HTTPException(status_code=503, detail="Text alerts are not set up on the server yet.")
+    phone = _sms_normalize_phone(body.phone)
+    if not phone:
+        raise HTTPException(status_code=400, detail="Enter a 10-digit US mobile number.")
+    kinds = [k for k in dict.fromkeys(body.kinds) if k in _SMS_KINDS]
+    if not kinds:
+        raise HTTPException(status_code=400, detail="Pick at least one kind of alert.")
+    conn = get_db()
+    try:
+        existing = conn.execute("SELECT username FROM sms_subscriptions WHERE site=? AND phone=?", (site, phone)).fetchone()
+        if existing and existing[0] != username:
+            raise HTTPException(status_code=409, detail="That number is already signed up from another login.")
+        if not existing:
+            if conn.execute("SELECT COUNT(*) FROM sms_subscriptions WHERE site=? AND active=1", (site,)).fetchone()[0] >= _SMS_MAX_PER_SITE:
+                raise HTTPException(status_code=400, detail="This dashboard has reached its limit of text-alert numbers.")
+            if conn.execute("SELECT COUNT(*) FROM sms_subscriptions WHERE site=? AND username=?", (site, username)).fetchone()[0] >= _SMS_MAX_PER_LOGIN:
+                raise HTTPException(status_code=400, detail="Remove a number before adding another from this login.")
+        conn.execute(
+            "INSERT INTO sms_subscriptions (site, username, phone, kinds, active, created_at) VALUES (?,?,?,?,1,?) "
+            "ON CONFLICT(site, phone) DO UPDATE SET kinds=excluded.kinds, active=1",
+            (site, username, phone, json.dumps(kinds), datetime.now(timezone.utc).isoformat()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    # A confirmation text doubles as a check that the number is right. If it cannot be sent, say so rather than pretend.
+    try:
+        code = _sms_send(phone, f"{site} dock alerts: you're signed up for text alerts. Reply STOP any time to stop. Msg & data rates may apply.")
+    except Exception as exc:
+        code = -1
+        print(f"[sms] confirmation failed: {exc}")
+    if code is not None:
+        conn = get_db()
+        conn.execute("DELETE FROM sms_subscriptions WHERE site=? AND phone=?", (site, phone))
+        conn.commit()
+        conn.close()
+        raise HTTPException(status_code=502, detail="Could not send a text to that number, so it was not signed up. Check the number and try again.")
+    return {"ok": True, "phone": _sms_mask(phone), "kinds": kinds}
+
+
+@app.delete("/api/alerts/sms/{sub_id}")
+def sms_unsubscribe(sub_id: int, username: str = Depends(require_auth)):
+    conn = get_db()
+    cur = conn.execute("DELETE FROM sms_subscriptions WHERE id=? AND username=?", (sub_id, username))
+    conn.commit()
+    conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Not found.")
+    return {"ok": True}
+
+
 def _run_alert_cycle() -> None:
     free_minutes = _alert_free_minutes()
     now_ms = datetime.now(timezone.utc).timestamp() * 1000
     business_date = _dms_business_date(None)
     if _alert_loaded_for != business_date:
         _alert_load_sent(business_date)
+    sms_on = _sms_configured()
     for site, cfg in _ALERT_SITES.items():
         url = os.environ.get(cfg["env"], "").strip()
-        if not url:
+        subscribers = _sms_subscribers(site) if sms_on else []
+        if not url and not subscribers:
             continue
         try:
             # the same shared copy the portals use (at most a few seconds old), so the alert worker adds no DMS calls of its own
@@ -5139,12 +5334,17 @@ def _run_alert_cycle() -> None:
             for a in _compute_dock_alerts(trucks, business_date, free_minutes, now_ms):
                 dedupe = f"{site}|{business_date}|{a['kind']}|{a['tid']}"
                 if dedupe not in _alert_sent:
-                    fresh.append((dedupe, a["text"]))
+                    fresh.append((dedupe, a["text"], a["kind"]))
             if fresh:
-                _post_alert_webhook(url, f"{site} dock alerts ({len(fresh)} new)\n" + "\n".join("- " + text for _, text in fresh))
-                for dedupe, _ in fresh:
+                if url:
+                    _post_alert_webhook(url, f"{site} dock alerts ({len(fresh)} new)\n" + "\n".join("- " + text for _, text, _k in fresh))
+                for sub in subscribers:
+                    mine = [text for _, text, kind in fresh if kind in sub["kinds"]]
+                    if mine:
+                        _sms_send_alerts(sub, site, mine)
+                for dedupe, _, _k in fresh:
                     _alert_sent[dedupe] = now_ms
-                _alert_save_sent([d for d, _ in fresh], business_date, now_ms)
+                _alert_save_sent([d for d, _, _k in fresh], business_date, now_ms)
         except Exception as exc:
             print(f"[alerts] {site} cycle failed: {exc}")
 
@@ -5162,7 +5362,7 @@ def _alerts_worker() -> None:
 
 @app.on_event("startup")
 def _start_alert_worker() -> None:
-    if any(os.environ.get(cfg["env"], "").strip() for cfg in _ALERT_SITES.values()):
+    if _sms_configured() or any(os.environ.get(cfg["env"], "").strip() for cfg in _ALERT_SITES.values()):
         import threading
         threading.Thread(target=_alerts_worker, daemon=True, name="dock-alerts").start()
 

@@ -7395,6 +7395,7 @@
             <div class="portal-ctrl-sep"></div>
             <!-- Sound alerts + kiosk -->
             <div class="portal-ctrl-cluster">
+              <button id="portalPhoneAlertsBtn" type="button" class="portal-ctrl-btn" data-site="OKS" title="Get text messages on your phone for dock alerts">&#x1F4F1; Text alerts</button>
               <button id="portalMuteBtn" type="button" class="portal-ctrl-btn" title="Toggle sound alerts">&#x1F514; Sound</button>
               <button id="portalKioskBtn" type="button" class="portal-ctrl-btn" title="Kiosk / TV mode">&#x1F4FA; Kiosk</button>
             </div>
@@ -8010,6 +8011,7 @@
             <div class="portal-ctrl-sep"></div>
             <div class="portal-ctrl-cluster">
               <button id="portalMnKioskBtn" type="button" class="portal-ctrl-btn" title="Kiosk / TV mode">&#x1F4FA; Kiosk</button>
+              <button id="portalMnPhoneAlertsBtn" type="button" class="portal-ctrl-btn" data-site="MN" title="Get text messages on your phone for dock alerts">&#x1F4F1; Text alerts</button>
               <button id="portalMnMuteBtn" type="button" class="portal-ctrl-btn" title="Toggle sound alerts">&#x1F514; Sound</button>
             </div>
             <div class="portal-ctrl-sep"></div>
@@ -21837,6 +21839,77 @@
       if (els.portalReportBody) els.portalReportBody.textContent = portalBuildEosEmail();
       if (els.portalReportModal) els.portalReportModal.style.display = "flex";
     }
+
+
+    // -- Text-message alerts: sign up from the dashboard (the server sends them through Twilio) ----------
+    function portalOpenPhoneAlerts(site) {
+      site = site === "MN" ? "MN" : "OKS";
+      let ov = document.getElementById("portalPhoneAlertsModal");
+      if (!ov) {
+        ov = document.createElement("div");
+        ov.id = "portalPhoneAlertsModal";
+        ov.className = "report-modal-overlay";
+        ov.innerHTML = '<div class="report-modal" style="max-width:460px;"><div class="report-modal-head"><div class="report-modal-title">Text alerts</div>'
+          + '<button type="button" id="pamClose" class="secondary-btn" style="font-size:0.82em;">Close</button></div>'
+          + '<div id="pamBody" style="padding:14px 16px; font-size:0.9em;"></div></div>';
+        document.body.appendChild(ov);
+        ov.addEventListener("click", function(e) { if (e.target === ov || (e.target.closest && e.target.closest("#pamClose"))) ov.style.display = "none"; });
+      }
+      ov.style.display = "flex";
+      const body = document.getElementById("pamBody");
+      body.innerHTML = "Loading...";
+      const load = function() {
+        fetch(apiUrl("/api/alerts/sms?site=" + site)).then(function(r) { return r.json().then(function(d) { return { ok: r.ok, d: d }; }); }).then(function(res) {
+          if (!res.ok || !res.d.ok) { body.textContent = (res.d && res.d.detail) || "Text alerts are not available for this login."; return; }
+          const d = res.d;
+          if (!d.enabled) {
+            body.innerHTML = '<p>Text alerts are not turned on for this site yet. An admin has to connect a text-messaging service on the server first.</p>';
+          }
+          let html = d.enabled ? '<p style="margin-top:0;">Get a text when a truck needs attention. Pick what you want, enter your mobile number, and tap <b>Send me texts</b>. You will get a confirmation text right away. Reply STOP to any text to turn them off.</p>' : '';
+          if (d.enabled) {
+            html += '<div style="margin:8px 0;">' + d.kinds.map(function(k) {
+              return '<label style="display:block; padding:4px 0;"><input type="checkbox" class="pam-kind" value="' + k.key + '"' + (d.default_kinds.indexOf(k.key) >= 0 ? ' checked' : '') + '> ' + escapeHtml(k.label) + '</label>';
+            }).join("") + '</div>'
+              + '<div style="display:flex; gap:8px; align-items:center; margin:10px 0;"><input id="pamPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="Mobile number, e.g. 612 555 0142" class="lookup-input" style="flex:1;">'
+              + '<button type="button" id="pamSend" class="portal-ctrl-btn">Send me texts</button></div>'
+              + '<div style="font-size:0.78em; color:var(--muted,#718096);">US mobile numbers only. Message and data rates may apply. Your number is used only for these alerts.</div>';
+          }
+          if (d.mine.length) {
+            html += '<div style="margin-top:14px; font-weight:700;">Numbers signed up from this login</div>' + d.mine.map(function(m) {
+              const names = m.kinds.map(function(k) { const f = d.kinds.filter(function(x) { return x.key === k; })[0]; return f ? f.label : k; }).join(", ");
+              return '<div style="display:flex; justify-content:space-between; gap:8px; align-items:center; padding:6px 0; border-top:1px solid var(--border,#e2e8f0);"><div><b>' + escapeHtml(m.phone) + '</b>' + (m.active ? '' : ' (stopped)') + '<div style="font-size:0.8em; color:var(--muted,#718096);">' + escapeHtml(names) + '</div></div>'
+                + '<button type="button" class="portal-ctrl-btn pam-remove" data-id="' + m.id + '">Remove</button></div>';
+            }).join("");
+          }
+          body.innerHTML = html || body.innerHTML;
+          const send = document.getElementById("pamSend");
+          if (send) send.addEventListener("click", function() {
+            const kinds = Array.prototype.map.call(body.querySelectorAll(".pam-kind:checked"), function(c) { return c.value; });
+            const phone = document.getElementById("pamPhone").value.trim();
+            if (!phone) { showToast("Enter your mobile number."); return; }
+            if (!kinds.length) { showToast("Pick at least one kind of alert."); return; }
+            send.disabled = true; send.textContent = "Sending...";
+            fetch(apiUrl("/api/alerts/sms"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ site: site, phone: phone, kinds: kinds }) })
+              .then(function(r) { return r.json().then(function(x) { return { ok: r.ok, x: x }; }); })
+              .then(function(r2) {
+                if (r2.ok && r2.x.ok) { showToast("Done. Check your phone for a confirmation text."); load(); }
+                else { showToast((r2.x && r2.x.detail) || "Could not sign up for texts."); send.disabled = false; send.textContent = "Send me texts"; }
+              })
+              .catch(function() { showToast("Could not reach the server."); send.disabled = false; send.textContent = "Send me texts"; });
+          });
+          Array.prototype.forEach.call(body.querySelectorAll(".pam-remove"), function(b) {
+            b.addEventListener("click", function() {
+              fetch(apiUrl("/api/alerts/sms/" + b.getAttribute("data-id")), { method: "DELETE" }).then(function() { showToast("Number removed."); load(); }).catch(function() { showToast("Could not remove it."); });
+            });
+          });
+        }).catch(function() { body.textContent = "Could not reach the server."; });
+      };
+      load();
+    }
+    document.addEventListener("click", function(e) {
+      const b = e.target && e.target.closest ? e.target.closest("#portalPhoneAlertsBtn, #portalMnPhoneAlertsBtn") : null;
+      if (b) portalOpenPhoneAlerts(b.getAttribute("data-site"));
+    });
 
     function portalCloseShiftReport() {
       if (els.portalReportModal) els.portalReportModal.style.display = "none";
