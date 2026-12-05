@@ -1,0 +1,10 @@
+{
+  "_README": "BETA - Tully NY. Copy this file to dms_tully_config.json (git-ignored) and replace every TODO_ value. Any value still starting with TODO is treated as not configured. Or set the DMS_TULLY_* environment variables instead (DMS_TULLY_USERNAME, DMS_TULLY_PASSWORD, DMS_TULLY_BASE_URL, DMS_TULLY_LOCATION_ID, DMS_TULLY_LOCATION_CODE, DMS_TULLY_LOCATION_NAME, DMS_TULLY_TIMEOUT_SECONDS). Optional env var TULLY_REPORT_GOAL_MIN = Tully's finish goal in minutes after the 7 PM start (default 600 = 5 AM, only a stand-in copied from MN). Never commit the real file.",
+  "username": "TODO_TULLY_DMS_USERNAME",
+  "password": "TODO_TULLY_DMS_PASSWORD",
+  "base_url": "TODO_DMS_BASE_URL",
+  "location_id": "TODO_TULLY_DMS_LOCATION_ID",
+  "location_code": "TODO_TULLY_DMS_LOCATION_CODE_OPTIONAL",
+  "location_name": "TODO_TULLY_DMS_LOCATION_NAME_OPTIONAL",
+  "timeout_seconds": 25
+}

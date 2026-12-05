@@ -432,6 +432,139 @@ def _load_dms_mn_config() -> Dict[str, Any]:
     }
 
 
+# -- Tully NY (BETA) -- DMS config + session ----------------------------------------------------------------------------------
+# Same DMS API as OKS/MN, with its own login. Unlike the other two sites nothing here has a built-in default: a value that is
+# missing, or still a TODO_/YOUR_ placeholder from dms_tully_config.example.json, counts as "not configured" and the Tully
+# routes answer 400 saying which keys are still needed. Only the james login can reach those routes (see _require_tully_beta).
+_dms_tully_session_cache: Dict[str, Any] = {}
+
+
+def _tully_value(*candidates: Any) -> str:
+    """First candidate that is a real value (not blank, not a TODO_/YOUR_ placeholder)."""
+    for raw in candidates:
+        text = str(raw if raw is not None else "").strip()
+        if text and not text.upper().startswith("TODO") and "YOUR_" not in text.upper():
+            return text
+    return ""
+
+
+def _load_dms_tully_config() -> Dict[str, Any]:
+    cfg_path = BASE_DIR / "dms_tully_config.json"
+    cfg: Dict[str, Any] = {}
+    parse_error: str = ""
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+        except Exception as e:
+            parse_error = str(e)
+            cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    base = _tully_value(os.environ.get("DMS_TULLY_BASE_URL"), cfg.get("base_url")).rstrip("/")
+    base = base.replace(":5055", "")
+    try:
+        timeout = int(_tully_value(os.environ.get("DMS_TULLY_TIMEOUT_SECONDS"), cfg.get("timeout_seconds")) or 25)
+    except ValueError:
+        timeout = 25
+    return {
+        "username": _tully_value(os.environ.get("DMS_TULLY_USERNAME"), cfg.get("username")),
+        "password": _tully_value(os.environ.get("DMS_TULLY_PASSWORD"), cfg.get("password")),
+        "base_url": base,
+        "location_id": _tully_value(os.environ.get("DMS_TULLY_LOCATION_ID"), cfg.get("location_id")),
+        "location_code": _tully_value(os.environ.get("DMS_TULLY_LOCATION_CODE"), cfg.get("location_code")),
+        "location_name": _tully_value(os.environ.get("DMS_TULLY_LOCATION_NAME"), cfg.get("location_name")),
+        "timeout": timeout,
+        "_parse_error": parse_error,
+        "_cfg_path": str(cfg_path),
+    }
+
+
+def _tully_location_matches(loc: Dict[str, Any], config: Dict[str, Any]) -> bool:
+    # A location id, when given, must match exactly. The code/name fallback is only used when no id was configured.
+    if config.get("location_id"):
+        return str(loc.get("locid") or loc.get("id") or "").strip() == config["location_id"]
+    return _dms_location_matches_config(loc, config)
+
+
+def _ensure_dms_tully_session(force: bool = False) -> Dict[str, Any]:
+    config = _load_dms_tully_config()
+    missing = [k for k in ("base_url", "username", "password") if not config[k]]
+    if not (config["location_id"] or config["location_code"] or config["location_name"]):
+        missing.append("location_id (or location_code / location_name)")
+    if missing:
+        parse_err = config.get("_parse_error", "")
+        raise HTTPException(status_code=400, detail=(
+            "Tully DMS is not configured yet. Still needed: " + ", ".join(missing) + ". "
+            f"Fill them in {config.get('_cfg_path', 'dms_tully_config.json')} (copy dms_tully_config.example.json) "
+            "or set the DMS_TULLY_* environment variables."
+            + (f" JSON parse error: {parse_err}." if parse_err else "")))
+
+    cache_key = "|".join([config["base_url"], config["username"], config["location_id"], config["location_code"], config["location_name"]])
+    if not force and _dms_tully_session_cache.get("cache_key") == cache_key and _dms_session_is_valid(_dms_tully_session_cache):
+        return _dms_tully_session_cache
+
+    dms_session = ReqSession()
+    dms_session.headers.update(_EDGE_HEADERS)
+    config["_session"] = dms_session
+    try:
+        dms_session.get(f"{config['base_url']}/login", timeout=config["timeout"])
+    except Exception:
+        pass
+
+    last_error = None
+    login_data: Dict[str, Any] = {}
+    for payload in _dms_login_payloads(config["username"], config["password"]):
+        try:
+            response = _dms_post("api/login/trylogin", payload, config)
+            ui = response.get("userinfo") or {}
+            if isinstance(response, dict) and ui.get("login"):
+                login_data = response
+                break
+        except HTTPException as exc:
+            last_error = exc
+    if not login_data:
+        if last_error:
+            raise last_error
+        raise HTTPException(status_code=502, detail="Tully DMS login did not return session data. Credentials may be wrong.")
+
+    # Fail closed on the location: if this login can see several DMS locations, only the one that matches the Tully config is
+    # used. Unlike the MN loader there is no "take the first location" fallback, so a wrong or missing location id can never
+    # show another site's trucks under the Tully label.
+    sel_loc = login_data.get("selLoc")
+    pool: List[Dict[str, Any]] = ([sel_loc] if isinstance(sel_loc, dict) and sel_loc else []) + _find_dms_locations(login_data)
+    loc = next((x for x in pool if _tully_location_matches(x, config)), None)
+    if loc is None:
+        try:
+            loc_response = _dms_json_request("api/location/getLocations", {"userinfo": login_data.get("userinfo") or login_data}, config)
+            pool += [x for x in _first_list(loc_response) if isinstance(x, dict)]
+        except HTTPException:
+            pass
+        loc = next((x for x in pool if _tully_location_matches(x, config)), None)
+    if loc is None:
+        seen = "; ".join(
+            sorted({f"id={x.get('locid') or x.get('id')} code={x.get('cCode') or x.get('code')} name={x.get('name') or x.get('locName') or x.get('location')}" for x in pool})
+        ) or "none returned"
+        raise HTTPException(status_code=502, detail=(
+            "Tully DMS login worked, but none of its locations match the Tully location settings "
+            f"(location_id / location_code / location_name). Locations this login can see: {seen}."))
+
+    session = {
+        "base_url": config["base_url"],
+        "userinfo": login_data.get("userinfo") or login_data.get("user") or login_data,
+        "buck": login_data.get("buck") or login_data.get("bucket") or {},
+        "loc": loc,
+        "sel_loc": loc,
+        "appts": login_data.get("appts") or [],
+        "sel_appt": login_data.get("selAppt") or "",
+        "config": config,
+        "cache_key": cache_key,
+        "cached_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _dms_tully_session_cache.clear()
+    _dms_tully_session_cache.update(session)
+    return session
+
+
 _EDGE_HEADERS = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/plain, */*",
@@ -1136,6 +1269,21 @@ _require_mn_dms = _require_roles("minnesota")
 _require_oks_view = _require_roles("oks", "manager", "teamlead", "clerk", "azaudit")
 _require_mn_view = _require_roles("minnesota", "azaudit")
 
+# Tully NY beta: reachable by ONE named login, not by a role (dean is also "admin" and is deliberately kept out). Anyone else who
+# is signed in gets a plain 404, so the routes look like they do not exist.
+_TULLY_BETA_USER = "james"
+
+
+def _require_tully_beta(username: str = Depends(require_auth)) -> str:
+    if username != _TULLY_BETA_USER:
+        raise HTTPException(status_code=404, detail="Not found")
+    return username
+
+
+def _tully_beta_flag(username: str) -> Dict[str, Any]:
+    """Merged into /api/login and /api/me. The key is only present for the beta login, so other logins never see it."""
+    return {"tully_beta": True} if username == _TULLY_BETA_USER else {}
+
 
 # ── Auth routes ───────────────────────────────────────────────────────────────
 
@@ -1164,7 +1312,7 @@ def login(creds: LoginIn, response: Response):
         conn.close()
     except Exception:
         pass
-    return {"ok": True, "username": uname, "role": _ROLES.get(uname, "guest")}
+    return {"ok": True, "username": uname, "role": _ROLES.get(uname, "guest"), **_tully_beta_flag(uname)}
 
 
 @app.on_event("startup")
@@ -1307,7 +1455,7 @@ def usage_history(days: int = 14, username: str = Depends(_require_roles())):
 
 @app.get("/api/me")
 def me(username: str = Depends(require_auth)):
-    return {"username": username, "role": _ROLES.get(username, "guest")}
+    return {"username": username, "role": _ROLES.get(username, "guest"), **_tully_beta_flag(username)}
 
 
 @app.get("/api/daily-visitors")
@@ -1527,7 +1675,10 @@ def _portal_payload_for(site: str, date: Optional[str] = None, force: bool = Fal
     return _portal_cached("OKS", date, force, lambda: _build_oks_portal_payload(_ensure_dms_session(force=force), date))
 
 
-def _build_dms_portal_payload(session: Dict[str, Any], date: Optional[str]) -> Dict[str, Any]:
+def _build_dms_portal_payload(session: Dict[str, Any], date: Optional[str], history_site: Optional[str] = "MN") -> Dict[str, Any]:
+    # history_site names the site the vendor turn times / arrivals / unloader stats are recorded under. The default ("MN") is what
+    # Minnesota has always used. The Tully beta passes "TULLY" so a read of Tully's board is stored under Tully's own site key and
+    # can never end up in Minnesota's tables (None would skip recording altogether).
     info = _dms_business_date(date)
     base_payload = {
         "info": info,
@@ -1542,9 +1693,10 @@ def _build_dms_portal_payload(session: Dict[str, Any], date: Optional[str]) -> D
     board = [t for t in all_trucks if t.get("checkInIso")]
     # Minnesota's Vendors tab builds its turn-time history from completed trucks
     # on every pull (this builder only serves the MN portal).
-    _learn_from_dms(board, info, "MN")
-    _record_arrivals(all_trucks, info, "MN")
-    _sync_unloader_stats(board, info, "MN")
+    if history_site:
+        _learn_from_dms(board, info, history_site)
+        _record_arrivals(all_trucks, info, history_site)
+        _sync_unloader_stats(board, info, history_site)
 
     def _stat(st):
         return str(st.get("drstat") or "").strip().lower()
@@ -3790,11 +3942,27 @@ _require_vendor_stats = _require_roles("oks", "manager", "teamlead", "clerk", "m
 
 
 def _site_param(site: str) -> str:
-    return "MN" if str(site).strip().upper() == "MN" else "OKS"
+    key = str(site).strip().upper()
+    if key == "TULLY":
+        return "TULLY"          # beta site; _check_site_role makes it james-only. Never fall through to OKS.
+    return "MN" if key == "MN" else "OKS"
+
+
+def _dms_session_for_site(site: str, force: bool = False) -> Dict[str, Any]:
+    if site == "MN":
+        return _ensure_dms_mn_session(force=force)
+    if site == "TULLY":
+        return _ensure_dms_tully_session(force=force)
+    return _ensure_dms_session(force=force)
 
 
 def _check_site_role(username: str, site: str) -> None:
     """Each site's data is only readable/writable by that site's roles (admin and the Arizona-audit login see either)."""
+    if site == "TULLY":
+        # Beta site: the one named login only (not a role: dean is also admin). 404 so it looks like it does not exist.
+        if username != _TULLY_BETA_USER:
+            raise HTTPException(status_code=404, detail="Not found")
+        return
     role = _ROLES.get(username, "guest")
     if role not in ("admin", "azaudit") and (role == "minnesota") != (site == "MN"):
         raise HTTPException(status_code=403, detail="Not allowed for this login.")
@@ -4325,7 +4493,7 @@ def _refresh_unloader_stats(site: str) -> None:
         conn.close()
         if not pending:
             return                                  # every named load on those nights is already finished and recorded
-        session = _ensure_dms_mn_session() if site == "MN" else _ensure_dms_session()
+        session = _dms_session_for_site(site)
         for info in dates:
             trucks, _rej, _rows = _fetch_dms_night(session, info)
             _sync_unloader_stats([t for t in trucks if t.get("checkInIso")], info, site)
@@ -4370,6 +4538,11 @@ def get_unloader_performance(days: int = 30, max_gap: int = 60, site: str = "OKS
 
 _REPORT_PERF_ROLES = {"oks", "manager", "teamlead", "minnesota", "admin", "azaudit"}     # same people who can open Performance by Name
 _REPORT_GOAL_MIN = {"OKS": 540, "MN": 600}                                     # 4 AM and 5 AM, minutes after the 7 PM start
+try:
+    # TODO(beta): Tully's real finish goal. 600 (5 AM) is only a stand-in copied from MN.
+    _REPORT_GOAL_MIN["TULLY"] = int(os.environ.get("TULLY_REPORT_GOAL_MIN", "600"))
+except ValueError:
+    _REPORT_GOAL_MIN["TULLY"] = 600
 
 
 def _rejected_rows(loads: List[Dict[str, Any]], stamps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -4564,7 +4737,7 @@ def get_shift_report(business_date: str = "", days: int = 7, site: str = "OKS", 
     site = _site_param(site)
     _check_site_role(username, site)
     days = max(3, min(int(days or 7), 14))
-    session = _ensure_dms_mn_session() if site == "MN" else _ensure_dms_session()
+    session = _dms_session_for_site(site)
     info = _dms_business_date(business_date)
     try:
         trucks, rejected, rejected_rows = _fetch_dms_night(session, info)
@@ -5235,6 +5408,8 @@ class SmsSubscribeIn(BaseModel):
 
 
 def _sms_check_login(username: str, site: str) -> None:
+    if site == "TULLY":
+        raise HTTPException(status_code=404, detail="Not found")      # no text alerts for the Tully beta
     role = _ROLES.get(username, "guest")
     if role in ("azaudit", "client", "guest"):
         raise HTTPException(status_code=403, detail="Text alerts are not available for this login.")
@@ -5500,6 +5675,175 @@ def stormdesk_file(path: str, session: Optional[str] = Cookie(default=None)):
     if STORMDESK_DIR.resolve() not in target.parents or not target.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(str(target), headers=_SD_NOCACHE)
+
+
+# -- Tully NY portal (BETA) -- private to the "james" login -------------------------------------------------------------------
+# Every route below uses _require_tully_beta (401 if signed out, 404 for any login other than james). The tab's own code is
+# served from here too (tully_beta/ui.js), so other logins never even download it. Everything is read-only: no route here
+# writes to DMS, and the board is built with record_history=False so nothing is written to Minnesota's history either.
+TULLY_BETA_DIR = BASE_DIR / "tully_beta"
+
+
+@app.get("/api/tully/beta/ui.js")
+def tully_beta_ui(_: str = Depends(_require_tully_beta)):
+    return FileResponse(str(TULLY_BETA_DIR / "ui.js"), media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
+
+
+# The Tully portal page is the Minnesota My Portal, pointed at Tully. Rather than keep a third hand-made copy of ~100 functions,
+# the server builds it from index.html on request (so it follows any change to the MN portal) by retargeting every Minnesota
+# route and site value to Tully, hiding the app shell, and adding a guard that refuses any request that is not Tully's. It is only
+# ever served to the james login, and index.html itself (what every other login gets) is not changed by any of this.
+_tully_page_cache: Dict[str, Any] = {"mtime": None, "html": ""}
+
+_TULLY_PAGE_HEAD = r"""
+<title>Tully NY (BETA)</title>
+<script>
+/* TULLY BETA GUARD. This page is the MN portal pointed at Tully. The server already rewrote every MN route and site
+   value; this is the second line of defence: any request that is not Tully's is refused here before it leaves the browser. */
+(function () {
+  var nativeFetch = window.fetch.bind(window);
+  function pathOf(input) {
+    var u = String(typeof input === "string" ? input : (input && input.url) || "");
+    try { var a = new URL(u, location.href); return a.pathname + a.search; } catch (e) { return u; }
+  }
+  function bodySite(init) {
+    try {
+      if (init && typeof init.body === "string") {
+        var b = JSON.parse(init.body);
+        return (b && typeof b === "object" && "site" in b) ? String(b.site) : "";
+      }
+    } catch (e) {}
+    return null;
+  }
+  function allowed(path, init) {
+    if (path.indexOf("/api/") !== 0) return true;
+    if (path.indexOf("/api/dms/") === 0) return path.indexOf("/api/dms/tully/") === 0;
+    if (path.indexOf("/api/alerts/") === 0) return false;
+    if (path.indexOf("/api/portal/tully/") === 0) return true;
+    if (path.indexOf("/api/portal/") === 0) {
+      var m = /[?&]site=([^&]*)/.exec(path);
+      if (m) return decodeURIComponent(m[1]).toUpperCase() === "TULLY";
+      var bs = bodySite(init);
+      return bs !== null && bs.toUpperCase() === "TULLY";
+    }
+    return true;
+  }
+  window.fetch = function (input, init) {
+    var path = pathOf(input);
+    if (!allowed(path, init)) {
+      try { console.warn("[tully-beta] blocked request:", path); } catch (e) {}
+      return Promise.resolve(new Response(JSON.stringify({ detail: "Blocked: not a Tully request." }), { status: 403, headers: { "Content-Type": "application/json" } }));
+    }
+    return nativeFetch(input, init);
+  };
+  // This page shares localStorage with the real app: keep it from changing which section the main app reopens on.
+  try {
+    var si = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (k === "activeTab" || k === "landedHome") return; return si.apply(this, arguments); };
+  } catch (e) {}
+})();
+</script>
+<style>
+  header, .toolbar, #sectionMenu, #statusLine, #presenceBar, #appTitleBlock, #portalMnScheduleToggleBtn, #portalMnSchedulePanel,
+  #portalMnPhoneAlertsBtn, #unloaderPerfSite { display: none !important; }
+  body { padding-top: 34px; }
+  #tullyBetaRibbon { position: fixed; top: 0; left: 0; right: 0; z-index: 99999; background: #d69e2e; color: #fff; font: 700 13px/34px system-ui, sans-serif;
+    text-align: center; letter-spacing: .04em; }
+</style>
+"""
+
+_TULLY_PAGE_TAIL = r"""
+<div id="tullyBetaRibbon">BETA &middot; Tully NY portal in testing &middot; only the james login can see this &middot; read-only on DMS</div>
+<script>
+/* Keep this copy of the page on the Tully portal (and Performance by Name, which the portal's Performance button opens). */
+(function () {
+  var ALLOWED = { myPortalMn: 1, unloaderPerformance: 1 };
+  var orig = window.selectTab;
+  if (typeof orig !== "function") return;
+  window.selectTab = function (name) { return orig(ALLOWED[name] ? name : "myPortalMn"); };
+  var tries = 0, t = setInterval(function () {
+    tries++;
+    try {
+      if (state.auth.ready) {
+        clearInterval(t);
+        if (state.auth.username) window.selectTab("myPortalMn");
+      }
+    } catch (e) {}
+    if (tries > 200) clearInterval(t);
+  }, 100);
+})();
+</script>
+"""
+
+
+def _build_tully_page() -> str:
+    src = BASE_DIR / "index.html"
+    mtime = src.stat().st_mtime
+    if _tully_page_cache["mtime"] == mtime and _tully_page_cache["html"]:
+        return _tully_page_cache["html"]
+    html = src.read_text(encoding="utf-8")
+    # Retarget Minnesota -> Tully: routes first, then the site value the shared /api/portal/* routes are keyed by, then labels.
+    html = html.replace("/api/dms/mn/", "/api/dms/tully/").replace("/api/portal/mn/", "/api/portal/tully/")
+    html = html.replace("site=MN", "site=TULLY").replace('"MN"', '"TULLY"')
+    for old, new in (("MN My Portal", "Tully NY My Portal"), ("Sync MN DMS", "Sync Tully DMS"), ("Upload to MN DMS", "Upload to Tully DMS"),
+                     ("MN Portal - Pace Alert", "Tully Portal - Pace Alert"), ("[MN] ", "[TULLY] "), ("DMS_MN_", "DMS_TULLY_")):
+        html = html.replace(old, new)
+    html = html.replace("Minnesota", "Tully NY")
+    html = html.replace("} tullyBetaSync(user);", "}")                  # this copy must not load the outer Tully tab inside itself
+    html = re.sub(r"<title>.*?</title>", "", html, count=1, flags=re.S)
+    leftovers = [p for p in ("/api/dms/mn/", "/api/portal/mn/", "site=MN", '"MN"', "} tullyBetaSync(user);") if p in html]
+    if leftovers:
+        # Fail closed: a page that could still talk to Minnesota or OKS is never served.
+        raise RuntimeError("Minnesota references left after retargeting: " + ", ".join(leftovers))
+    if "<head>" not in html or "</body>" not in html:
+        raise RuntimeError("index.html layout changed: <head> or </body> not found")
+    html = html.replace("<head>", "<head>" + _TULLY_PAGE_HEAD, 1)
+    idx = html.rfind("</body>")
+    html = html[:idx] + _TULLY_PAGE_TAIL + html[idx:]
+    _tully_page_cache["mtime"], _tully_page_cache["html"] = mtime, html
+    return html
+
+
+@app.get("/tully/beta/")
+def tully_beta_page(_: str = Depends(_require_tully_beta)):
+    try:
+        html = _build_tully_page()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Tully beta page could not be built: {exc}")
+    return Response(content=html, media_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
+
+
+@app.get("/api/dms/tully/session")
+def dms_tully_session_status(force: bool = False, _: str = Depends(_require_tully_beta)):
+    session = _ensure_dms_tully_session(force=force)
+    loc = session.get("loc") or {}
+    return {
+        "ok": True,
+        "beta": True,
+        "location": {
+            "locid": loc.get("locid"),
+            "name": loc.get("name") or loc.get("locName") or loc.get("location"),
+            "cCode": loc.get("cCode") or loc.get("code"),
+        },
+        "cached_at": session.get("cached_at"),
+    }
+
+
+@app.get("/api/dms/tully/portal")
+def dms_tully_portal(date: Optional[str] = None, force: bool = False, _: str = Depends(_require_tully_beta)):
+    """Read Tully DMS load/stamp rows for the beta board. Never writes to DMS. Vendor history is recorded under site "TULLY"."""
+    return _portal_cached(
+        "TULLY", date, force,
+        lambda: {**_build_dms_portal_payload(_ensure_dms_tully_session(force=force), date, history_site="TULLY"), "beta": True},
+    )
+
+
+@app.post("/api/portal/tully/learn-history")
+def portal_tully_learn_history(days: int = 7, _: str = Depends(_require_tully_beta)):
+    """Backfill vendor learning for Tully's Vendors tab from the last N days of DMS shifts (read-only on DMS)."""
+    return _learn_history(_ensure_dms_tully_session(), days, "TULLY")
 
 
 @app.get("/historical-data.js")

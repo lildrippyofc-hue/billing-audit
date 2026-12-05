@@ -26088,10 +26088,26 @@
       if (els.loginMessage) els.loginMessage.textContent = "";
     }
 
+    // Tully NY portal (BETA). Only the server decides who gets it: /api/me and /api/login carry tully_beta for the james login
+    // alone, and the tab's code (/api/tully/beta/ui.js) is only served to that login. For any other login nothing is
+    // downloaded and nothing is added to the menu.
+    function tullyBetaSync(user) {
+      try {
+        if (!(user && user.tully_beta)) { if (window.tullyBeta) window.tullyBeta.unmount(); return; }
+        if (window.tullyBeta) { window.tullyBeta.mount(); return; }
+        if (document.getElementById("tullyBetaLoader")) return;
+        const s = document.createElement("script");
+        s.id = "tullyBetaLoader";
+        s.src = apiUrl("/api/tully/beta/ui.js");
+        s.onerror = function() { s.remove(); };
+        document.head.appendChild(s);
+      } catch (err) { console.warn("Tully beta not loaded:", err); }
+    }
+
     function setAuth(user) {
       state.auth.ready = true;
       state.auth.username = user && user.username ? user.username : "";
-      state.auth.role = user && user.role ? user.role : "guest"; { const sd = document.getElementById("stormDeskLink"); if (sd) sd.hidden = state.auth.username !== "james"; }
+      state.auth.role = user && user.role ? user.role : "guest"; { const sd = document.getElementById("stormDeskLink"); if (sd) sd.hidden = state.auth.username !== "james"; } tullyBetaSync(user);
       applyRoleAccess();
       portalPresenceSync();
     }
