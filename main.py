@@ -1271,7 +1271,9 @@ _require_mn_view = _require_roles("minnesota", "azaudit")
 
 # Tully NY beta: reachable by ONE named login, not by a role (dean is also "admin" and is deliberately kept out). Anyone else who
 # is signed in gets a plain 404, so the routes look like they do not exist.
-_TULLY_BETA_USER = "james"
+# OFF by default: with TULLY_BETA_ENABLED unset, nobody (not even james) sees or can call anything Tully. Set TULLY_BETA_ENABLED=1
+# (locally or on Railway) to turn the beta back on for the james login.
+_TULLY_BETA_USER = "james" if os.environ.get("TULLY_BETA_ENABLED", "").strip().lower() in ("1", "true", "yes", "on") else None
 
 
 def _require_tully_beta(username: str = Depends(require_auth)) -> str:
